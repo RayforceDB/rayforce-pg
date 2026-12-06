@@ -223,7 +223,7 @@ int main(void) {
   ok("SELECT sym FROM trades WHERE sym LIKE 'a\\%_*%' AND sym NOT ILIKE 'B%' "
      "AND qty IN (1, 2) AND sym NOT IN ('a', sym) AND px BETWEEN 1 AND 2.5",
      "(select {from: Trades _c0: Sym where: (and (like Sym \"a%?[*]*\") (not "
-     "(ilike Sym \"B*\")) (in Qty [1 2]) (not (or (== Sym \"a\") (== Sym "
+     "(like (lower Sym) (lower \"B*\"))) (in Qty [1 2]) (not (or (== Sym \"a\") (== Sym "
      "Sym))) (and (>= Px 1) (<= Px 2.5)))})",
      "Sym");
   ok("SELECT CASE WHEN qty > 10 THEN 'big' ELSE 'small' END, CASE ok WHEN true "

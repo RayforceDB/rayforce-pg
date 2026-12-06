@@ -214,6 +214,43 @@ int main(void) {
          "32\n");
   expect("SELECT relname FROM pg_class, pg_namespace",
          "ERROR 0A000 CROSS JOIN");
+  /* What pgjdbc asks to list the schemas. */
+  expect("SELECT nspname AS TABLE_SCHEM, NULL AS TABLE_CATALOG FROM "
+         "pg_catalog.pg_namespace WHERE nspname <> 'pg_toast' AND (nspname !~ "
+         "'^pg_temp_' OR nspname = (pg_catalog.current_schemas(true))[1]) AND (nspname "
+         "!~ '^pg_toast_temp_' OR nspname = replace((pg_catalog.current_schemas(true))"
+         "[1], 'pg_temp_', 'pg_toast_temp_')) ORDER BY TABLE_SCHEM",
+         "information_schema|\npg_catalog|\npublic|\n");
+  expect("SELECT (current_schemas(false))[1], (current_schemas(true))[2], "
+         "(current_schemas(true))[3] FROM pg_am",
+         "public|public|\n");
+  /* And the columns, but for its numbering them with a window function. */
+  expect("SELECT * FROM (SELECT n.nspname,c.relname,a.attname,a.atttypid,a.attnotnull "
+         "OR (t.typtype = 'd' AND t.typnotnull) AS attnotnull,a.atttypmod,a.attlen,"
+         "t.typtypmod,a.attnum, nullif(a.attidentity, '') as attidentity,"
+         "nullif(a.attgenerated, '') as attgenerated,pg_catalog.pg_get_expr(def.adbin, "
+         "def.adrelid) AS adsrc,dsc.description,t.typbasetype,t.typtype FROM "
+         "pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON (c.relnamespace = "
+         "n.oid) JOIN pg_catalog.pg_attribute a ON (a.attrelid=c.oid) JOIN "
+         "pg_catalog.pg_type t ON (a.atttypid = t.oid) LEFT JOIN pg_catalog.pg_attrdef "
+         "def ON (a.attrelid=def.adrelid AND a.attnum = def.adnum) LEFT JOIN "
+         "pg_catalog.pg_description dsc ON (c.oid=dsc.objoid AND a.attnum = "
+         "dsc.objsubid) LEFT JOIN pg_catalog.pg_class dc ON (dc.oid=dsc.classoid AND "
+         "dc.relname='pg_class') LEFT JOIN pg_catalog.pg_namespace dn ON "
+         "(dc.relnamespace=dn.oid AND dn.nspname='pg_catalog') WHERE c.relkind in "
+         "('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped AND c.relname "
+         "LIKE 'notes') c WHERE true AND attname LIKE '%' ORDER BY nspname,c.relname,"
+         "attnum",
+         "public|notes|id|23|f|-1|4|-1|1|||||0|b\n"
+         "public|notes|it's \"x\"|25|f|-1|-1|-1|2|||||0|b\n");
+  /* An outer join asks of the side that may be missing: its rows are picked
+   * before they are joined. */
+  expect("SELECT c.relname, n.nspname FROM pg_class c LEFT JOIN pg_namespace n ON "
+         "n.oid = c.relnamespace AND n.nspname = 'nowhere' ORDER BY 1",
+         "Trades|\nnotes|\n");
+  expect("SELECT c.relname, n.nspname FROM pg_class c LEFT JOIN pg_namespace n ON "
+         "n.oid = c.relnamespace AND c.relname = 'notes'",
+         "ERROR 0A000 an outer join on a condition between its sides");
   /* What psql asks to list the databases. */
   expect("SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), "
          "pg_catalog.pg_encoding_to_char(d.encoding), CASE d.datlocprovider WHEN 'b' "

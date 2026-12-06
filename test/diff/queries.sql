@@ -48,6 +48,9 @@ SELECT t.id, s.name FROM trades t JOIN syms s ON s.sym = t.sym ORDER BY t.id
 SELECT t.id, s.name FROM trades t, syms s WHERE s.sym = t.sym AND t.qty > 100 AND s.lot > 0 ORDER BY t.id
 SELECT NULL, id FROM trades ORDER BY id LIMIT 2
 SELECT t.id, s.name, s.lot FROM trades t LEFT JOIN syms s ON t.sym = s.sym ORDER BY t.id
+SELECT t.id, s.name FROM trades t LEFT JOIN syms s ON t.sym = s.sym AND s.lot > 10 AND s.name <> 'x' ORDER BY t.id
+SELECT s.sym, t.id FROM trades t RIGHT JOIN syms s ON t.sym = s.sym AND t.qty > 100 ORDER BY s.sym, t.id
+SELECT id, replace(sym, 'A', 'xy') FROM trades WHERE sym IS NOT NULL ORDER BY id
 SELECT s.sym, t.id FROM trades t RIGHT JOIN syms s ON t.sym = s.sym ORDER BY s.sym, t.id DESC
 SELECT coalesce(s.sym, 'ZZZ') AS a, coalesce(t.sym, 'ZZZ') AS b, t.qty, s.lot FROM trades t FULL JOIN syms s ON t.sym = s.sym AND t.qty = s.lot ORDER BY a, b
 SELECT t.id, s.* FROM trades t JOIN syms s ON s.sym = t.sym AND t.qty > s.lot WHERE t.ok ORDER BY 1

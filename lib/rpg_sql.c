@@ -384,6 +384,8 @@ static const struct {
     {"pg_table_is_visible", 1, RAY_BOOL, "true"},
     {"pg_get_userbyid", 1, RAY_STR, "\"rayforce\""},
     {"pg_encoding_to_char", 1, RAY_STR, "\"UTF8\""},
+    {"pg_get_expr", 2, RAY_STR, "\"\""}, /* no expression is kept: NULL */
+    {"pg_get_expr", 3, RAY_STR, "\"\""},
 };
 
 const rpg_pg_type_t rpg_pg_types[] = {
@@ -522,6 +524,8 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
                : type_named(n->type_cast->type_name);
   case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
     return type_of(t, n->collate_clause->arg);
+  case PG_QUERY__NODE__NODE_A_INDIRECTION:
+    return RAY_STR;
   case PG_QUERY__NODE__NODE_SUB_LINK:
     return n->sub_link->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK
                ? RAY_STR
@@ -553,7 +557,7 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (agg == NULL && (strcmp(fn, "round") == 0 || strcmp(fn, "substr") == 0 ||
                         strcmp(fn, "substring") == 0))
       return fn[0] == 'r' ? RAY_F64 : RAY_STR;
-    if (agg == NULL && (strcmp(fn, "format_type") == 0 ||
+    if (agg == NULL && (strcmp(fn, "format_type") == 0 || strcmp(fn, "replace") == 0 ||
                         strcmp(fn, "array_to_string") == 0))
       return RAY_STR;
     if (agg == NULL && strcmp(fn, "array_length") == 0)
@@ -841,16 +845,22 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
       unsupported(t, "LIKE with a pattern that is not a constant");
       return;
     }
-    emit(t, negated ? "(not (" : "(");
-    emit(t, e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_LIKE ? "like " : "ilike ");
+  {
+    /* Without regard to case: both in lower case. rayforce's ilike is
+     * known to a query's plan alone, and not every query has one. */
+    bool any = e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_ILIKE;
+    emit(t, negated ? "(not (like " : "(like ");
+    emit(t, any ? "(lower " : "");
     tr_expr(t, e->lexpr, RAY_STR);
-    emit(t, " ");
+    emit(t, any ? ") (lower " : " ");
     if (is_string_const(e->rexpr))
       tr_like_pattern(t, e->rexpr->a_const->sval->sval);
     else
       tr_param(t, e->rexpr->param_ref, RAY_STR);
+    emit(t, any ? ")" : "");
     emit(t, negated ? "))" : ")");
     return;
+  }
 
   case PG_QUERY__A__EXPR__KIND__AEXPR_IN: {
     if (e->rexpr->node_case != PG_QUERY__NODE__NODE_LIST) {
@@ -1005,6 +1015,15 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
       f->agg_distinct || f->agg_star || f->func_variadic)
     goto refused;
 
+  if (strcmp(name, "replace") == 0 && f->n_args == 3) {
+    emit(t, "(as 'STR (replace"); /* of constants it is a symbol */
+    for (int k = 0; k < 3; k++) {
+      emit(t, " ");
+      tr_expr(t, f->args[k], RAY_STR);
+    }
+    emit(t, "))");
+    return;
+  }
   if (strcmp(name, "format_type") == 0 && f->n_args == 2 && is_int(arg)) {
     tr_type_name(t, f->args[0], "???");
     return;
@@ -1019,10 +1038,8 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   for (size_t i = 0; i < sizeof session / sizeof *session; i++) {
     if (strcmp(name, session[i].sql) != 0 || (int)f->n_args != session[i].nargs)
       continue;
-    if (f->n_args == 1) { /* the argument must be one that could be read */
-      char *x = capture(t, f->args[0], 0);
-      free(x);
-    }
+    for (size_t k = 0; k < f->n_args; k++) /* each must be one that reads */
+      free(capture(t, f->args[k], 0));
     emit(t, session[i].rayfall);
     return;
   }
@@ -1157,9 +1174,9 @@ static void tr_regex(tr_t *t, const PgQuery__AExpr *e, bool negated) {
     fail(t, RPG_OOM, "out of memory");
   } else {
     bool folded = t->res->catalog && name_is_folded((char *)glob.data);
-    EMIT(t, negated ? "(not (" : "(", folded ? "ilike " : "like ");
+    EMIT(t, negated ? "(not (like " : "(like ", folded ? "(lower " : "");
     tr_expr(t, e->lexpr, RAY_STR);
-    emit(t, " ");
+    emit(t, folded ? ") " : " ");
     emit_string(t, (char *)glob.data);
     emit(t, negated ? "))" : ")");
   }
@@ -1262,7 +1279,7 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
  * (nothing is reported). With `outer`, as the outer select of a grouped
  * query writes it; else as written over the table's rows. */
 static char *expr_text(tr_t *t, const PgQuery__Node *n, bool outer) {
-  rpg_sql_t scratch = {0};
+  rpg_sql_t scratch = {.catalog = t->res->catalog};
   tr_t probe = *t;
   probe.res = &scratch;
   probe.out = (rpg_buf_t){0};
@@ -1270,6 +1287,26 @@ static char *expr_text(tr_t *t, const PgQuery__Node *n, bool outer) {
   if (!outer)
     probe.grp = NULL;
   tr_expr(&probe, n, 0);
+  rpg_put_bytes(&probe.out, "", 1);
+  free(scratch.error);
+  if (probe.failed || probe.out.oom) {
+    rpg_buf_free(&probe.out);
+    return NULL;
+  }
+  return (char *)probe.out.data;
+}
+
+/* The condition as Rayfall text, owned, if it speaks of FROM entries
+ * lo..hi-1 alone and translates; else NULL, and nothing is reported. */
+static char *side_text(tr_t *t, const PgQuery__Node *n, int lo, int hi) {
+  rpg_sql_t scratch = {.catalog = t->res->catalog};
+  tr_t probe = *t;
+  probe.res = &scratch;
+  probe.out = (rpg_buf_t){0};
+  probe.srcs = t->srcs + lo;
+  probe.nsrcs = hi - lo;
+  probe.grp = NULL;
+  tr_expr(&probe, n, RAY_BOOL);
   rpg_put_bytes(&probe.out, "", 1);
   free(scratch.error);
   if (probe.failed || probe.out.oom) {
@@ -1460,6 +1497,37 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
     tr_expr(t, n->collate_clause->arg, hint); /* there is one collation */
     break;
+  case PG_QUERY__NODE__NODE_A_INDIRECTION: {
+    /* (current_schemas(true))[n]: the search path, pg_catalog and public. */
+    const PgQuery__AIndirection *in = n->a_indirection;
+    const PgQuery__AIndices *ix =
+        in->n_indirection == 1 &&
+                in->indirection[0]->node_case == PG_QUERY__NODE__NODE_A_INDICES
+            ? in->indirection[0]->a_indices
+            : NULL;
+    const PgQuery__FuncCall *f =
+        in->arg->node_case == PG_QUERY__NODE__NODE_FUNC_CALL ? in->arg->func_call
+                                                             : NULL;
+    const PgQuery__AConst *with =
+        f != NULL && strcmp(func_name(f), "current_schemas") == 0 && f->n_args == 1 &&
+                f->args[0]->node_case == PG_QUERY__NODE__NODE_A_CONST
+            ? f->args[0]->a_const
+            : NULL;
+    const PgQuery__AConst *at =
+        ix != NULL && !ix->is_slice && ix->uidx != NULL &&
+                ix->uidx->node_case == PG_QUERY__NODE__NODE_A_CONST
+            ? ix->uidx->a_const
+            : NULL;
+    if (with == NULL || at == NULL ||
+        with->val_case != PG_QUERY__A__CONST__VAL_BOOLVAL ||
+        at->val_case != PG_QUERY__A__CONST__VAL_IVAL) {
+      unsupported(t, "this subscript");
+      break;
+    }
+    int i = at->ival->ival + (with->boolval->boolval ? 0 : 1);
+    emit(t, i == 1 ? "\"pg_catalog\"" : i == 2 ? "\"public\"" : "\"\"");
+    break;
+  }
   case PG_QUERY__NODE__NODE_SUB_LINK: {
     /* A subquery over an always empty table: it has no value, holds for
      * no row. Any other would have to be run for each row. */
@@ -2113,6 +2181,42 @@ static void tr_join(tr_t *t, const PgQuery__JoinExpr *j) {
       fail(t, RPG_OOM, "out of memory");
   }
 
+  /* What an outer join asks of the side that may be missing alone picks
+   * the rows of that side to join. */
+  bool outer_l = j->jointype == PG_QUERY__JOIN_TYPE__JOIN_LEFT;
+  bool outer_r = j->jointype == PG_QUERY__JOIN_TYPE__JOIN_RIGHT;
+  rpg_buf_t picked = {0};
+  int npicked = 0;
+  for (size_t i = 0; i < nterms && !t->failed && (outer_l || outer_r); i++) {
+    char *cond = rest[i] ? side_text(t, terms[i], outer_l ? l1 : l0,
+                                     outer_l ? r1 : l1)
+                         : NULL;
+    if (cond == NULL)
+      continue;
+    rpg_put_bytes(&picked, " ", 1);
+    rpg_put_bytes(&picked, cond, strlen(cond));
+    free(cond);
+    rest[i] = false;
+    nrest--;
+    npicked++;
+  }
+  if (npicked > 0) {
+    rpg_buf_t *side = outer_l ? &right : &left, with = {0};
+    const char *head = "(select {from: ";
+    const char *mid = npicked > 1 ? " where: (and" : " where:";
+    const char *tail = npicked > 1 ? ")})" : "})";
+    rpg_put_bytes(&with, head, strlen(head));
+    rpg_put_bytes(&with, side->data, side->len);
+    rpg_put_bytes(&with, mid, strlen(mid));
+    rpg_put_bytes(&with, picked.data, picked.len);
+    rpg_put_bytes(&with, tail, strlen(tail));
+    if (with.oom || picked.oom)
+      fail(t, RPG_OOM, "out of memory");
+    rpg_buf_free(side);
+    *side = with;
+  }
+  rpg_buf_free(&picked);
+
   if (!t->failed) {
     char key[32];
     bool swap = j->jointype == PG_QUERY__JOIN_TYPE__JOIN_RIGHT;
@@ -2147,7 +2251,8 @@ static void tr_join(tr_t *t, const PgQuery__JoinExpr *j) {
     if (nl == 0)
       unsupported(t, "a join with no equality between columns of its sides");
     else if (nrest > 0 && j->jointype != PG_QUERY__JOIN_TYPE__JOIN_INNER)
-      unsupported(t, "an outer join on anything but equalities of columns");
+      unsupported(t, "an outer join on a condition between its sides that is "
+                     "no equality of columns");
   }
 
   rpg_buf_free(&left);
