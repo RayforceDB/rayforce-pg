@@ -1,0 +1,61 @@
+# rayforce-pg
+#
+#   make deps    fetch and build the pinned dependencies
+#   make test    build and run the tests
+#   make clean   remove build output (keeps deps/)
+#   make distclean
+#
+#   RAYFORCE_LOCAL_PATH=/path/to/core make deps   use a local core checkout
+
+RAYFORCE_GITHUB     ?= https://github.com/RayforceDB/rayforce.git
+RAYFORCE_REF        ?= v3.5.0
+RAYFORCE_LOCAL_PATH ?=
+PG_QUERY_GITHUB     ?= https://github.com/pganalyze/libpg_query.git
+PG_QUERY_REF        ?= 17-6.2.5
+
+UNAME_S  := $(shell uname -s)
+CORE     := deps/rayforce
+PG_QUERY := deps/libpg_query
+CORE_LIB := $(CORE)/librayforce.a
+PGQ_LIB  := $(PG_QUERY)/libpg_query.a
+
+CC     ?= cc
+CFLAGS ?= -O2
+CFLAGS += -std=c17 -Wall -Wextra -Werror -I$(CORE)/include -I$(PG_QUERY)
+LIBS    = -lm
+ifeq ($(UNAME_S),Linux)
+  LIBS += -lpthread
+endif
+
+deps: $(CORE_LIB) $(PGQ_LIB)
+
+$(CORE_LIB):
+	@rm -rf $(CORE) && mkdir -p deps
+	@if [ -n "$(RAYFORCE_LOCAL_PATH)" ]; then \
+		rsync -a --exclude='.git' --exclude='*.o' --exclude='*.a' \
+			"$(RAYFORCE_LOCAL_PATH)/" $(CORE)/; \
+		$(MAKE) -C $(CORE) lib; \
+	else \
+		git clone -q --depth 1 --branch $(RAYFORCE_REF) $(RAYFORCE_GITHUB) $(CORE) && \
+		$(MAKE) -C $(CORE) lib RAY_VERSION=$(RAYFORCE_REF:v%=%); \
+	fi
+
+$(PGQ_LIB):
+	@rm -rf $(PG_QUERY) && mkdir -p deps
+	git clone -q --depth 1 --branch $(PG_QUERY_REF) $(PG_QUERY_GITHUB) $(PG_QUERY)
+	$(MAKE) -C $(PG_QUERY) build
+
+build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+
+test: build/smoke
+	./build/smoke
+
+clean:
+	rm -rf build
+
+distclean: clean
+	rm -rf deps
+
+.PHONY: deps test clean distclean
