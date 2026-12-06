@@ -21,7 +21,7 @@ PGQ_LIB  := $(PG_QUERY)/libpg_query.a
 
 CC     ?= cc
 CFLAGS ?= -O2
-FLAGS   = $(CFLAGS) -std=c17 -Wall -Wextra -Werror -Ilib -I$(CORE)/include -I$(PG_QUERY)
+FLAGS   = $(CFLAGS) -std=c17 -Wall -Wextra -Werror -Ilib -I$(CORE)/include -I$(PG_QUERY) -I$(PG_QUERY)/vendor
 LIBS    = -lm
 ifeq ($(UNAME_S),Linux)
   LIBS += -lpthread
@@ -57,10 +57,15 @@ build/types_test: test/types_test.c lib/rpg_types.c lib/rpg_types.h lib/rpg_wire
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/types_test.c lib/rpg_types.c lib/rpg_wire.c $(CORE_LIB) $(LIBS)
 
-test: build/smoke build/wire_test build/types_test
+build/sql_test: test/sql_test.c lib/rpg_sql.c lib/rpg_sql.h lib/rpg_wire.c lib/rpg_wire.h $(CORE_LIB) $(PGQ_LIB)
+	@mkdir -p build
+	$(CC) $(FLAGS) -o $@ test/sql_test.c lib/rpg_sql.c lib/rpg_wire.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+
+test: build/smoke build/wire_test build/types_test build/sql_test
 	./build/smoke
 	./build/wire_test
 	./build/types_test
+	./build/sql_test
 
 clean:
 	rm -rf build
