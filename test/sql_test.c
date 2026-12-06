@@ -239,6 +239,13 @@ int main(void) {
      "(select {from: Trades _c0: Qty _c1: Qty asc: _c0})", "Qty,Qty");
   bad("SELECT qty, qty::int4 FROM trades ORDER BY qty", "42702", "ambiguous");
   bad("SELECT qty, px AS qty FROM trades ORDER BY qty", "42702", "ambiguous");
+  ok("SELECT sym FROM trades WHERE day = '2026-07-10 +02' AND ts > '2026-07-10 "
+     "09:30:00+05:30' AND ts < '2026-07-11T00:00:00.5Z' AND ts <> '2026-07-10 -03'",
+     "(select {from: Trades _c0: Sym where: (and (== Day 2026.07.10) (> Ts "
+     "2026.07.10D09:30:00.000000000) (< Ts 2026.07.11D00:00:00.500000000) (!= Ts "
+     "2026.07.10D00:00:00.000000000))})",
+     "Sym");
+  bad("SELECT sym FROM trades WHERE day = '2026-07-10 +2'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = 'tomorrow'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = '2026-13-01'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE ts = '2026-07-10 25:00'", "22007", "timestamp");

@@ -561,6 +561,27 @@ static bool time_text(const char **s, int frac, char *out, size_t cap) {
   return true;
 }
 
+/* Pass a time zone, " +02", "+05:30" or "Z": a date and a timestamp without
+ * time zone are read as written and the zone dropped, as PostgreSQL does. */
+static void skip_zone(const char **s) {
+  const char *p = *s;
+  int n;
+  while (*p == ' ')
+    p++;
+  if (*p == 'Z' || *p == 'z') {
+    p++;
+  } else if (*p == '+' || *p == '-') {
+    p++;
+    if (!digits(&p, 2, &n))
+      return;
+    while (*p == ':' && isdigit((unsigned char)p[1]) && isdigit((unsigned char)p[2]))
+      p += 3;
+  } else {
+    return;
+  }
+  *s = p;
+}
+
 /* A string literal standing where a value of `type` is expected, as
  * PostgreSQL reads it: in that type's input syntax (ISO forms only). */
 static void tr_literal(tr_t *t, const char *s, int8_t type) {
@@ -568,7 +589,7 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
   const char *p = s;
   switch (type) {
   case RAY_DATE:
-    if (date_text(&p, a, sizeof a) && *p == '\0') {
+    if (date_text(&p, a, sizeof a) && (skip_zone(&p), *p == '\0')) {
       emit(t, a);
       return;
     }
@@ -585,10 +606,11 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
     if (date_text(&p, a, sizeof a)) {
       bool ok = true;
       strcpy(b, "00:00:00.000000000");
-      if (*p == ' ' || *p == 'T') {
+      if ((*p == ' ' || *p == 'T') && isdigit((unsigned char)p[1])) {
         p++;
         ok = time_text(&p, 9, b, sizeof b);
       }
+      skip_zone(&p);
       if (ok && *p == '\0') {
         emit(t, a);
         emit(t, "D");
