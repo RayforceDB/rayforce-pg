@@ -101,6 +101,18 @@ public class JdbcTest {
       st.execute("DROP TABLE jdbc");
     }
 
+    // The tables, as the driver's metadata lists them.
+    try (ResultSet rs = c.getMetaData().getTables(null, null, "%", new String[] {"TABLE"})) {
+      rs.next();
+      same(rs.getString("TABLE_SCHEM") + "." + rs.getString("TABLE_NAME") + " "
+          + rs.getString("TABLE_TYPE"), "public.Trades TABLE");
+      same(rs.next(), false);
+    }
+    try (ResultSet rs = c.getMetaData().getCatalogs()) {
+      rs.next();
+      same(rs.getString(1), "rayforce");
+    }
+
     // An error is an SQLException with its SQLSTATE, and the connection goes on.
     try (Statement st = c.createStatement()) {
       st.executeQuery("SELECT nope FROM trades");
