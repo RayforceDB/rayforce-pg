@@ -25,3 +25,5 @@ SELECT ok, count(*) AS n FROM trades GROUP BY 1 ORDER BY n DESC, ok
 SELECT sym FROM trades GROUP BY sym ORDER BY sym
 SELECT qty * 2 AS d, count(*) FROM trades GROUP BY d ORDER BY d LIMIT 2
 SELECT id, qty * 2 FROM trades ORDER BY qty * 2 DESC
+SELECT id, qty / 3, qty % 3, -qty / 3, -qty % 3, qty / -7, qty % -7, (0 - qty) / -7, id / 2 FROM trades ORDER BY id
+SELECT count(*) / 4, count(*) % 4, max(qty) / count(*) FROM trades

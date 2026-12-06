@@ -516,10 +516,36 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
     return;
   }
   int8_t lt = type_of(t, e->lexpr), rt = type_of(t, e->rexpr);
-  /* rayforce's / is always fractional; its integer division rounds down
-   * where PostgreSQL's rounds toward zero. */
-  if (strcmp(op, "/") == 0 && !is_float(lt) && !is_float(rt)) {
-    unsupported(t, "integer division");
+  bool division = strcmp(op, "/") == 0, modulo = strcmp(op, "%") == 0;
+  if ((division && !is_float(lt) && !is_float(rt)) || modulo) {
+    if (!is_int(lt) || !is_int(rt)) {
+      fail(t, RPG_UNSUPPORTED, "operator %s on these types is not supported", op);
+      return;
+    }
+    /* rayforce's div rounds down and its % takes the divisor's sign;
+     * PostgreSQL rounds toward zero and takes the dividend's. They differ
+     * by one step when the signs differ and the division is inexact. */
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    tr_expr(t, e->lexpr, rt);
+    rpg_put_bytes(&t->out, "", 1);
+    rpg_buf_t a = swap_out(t, (rpg_buf_t){0});
+    tr_expr(t, e->rexpr, lt);
+    rpg_put_bytes(&t->out, "", 1);
+    rpg_buf_t b = swap_out(t, saved);
+    if (!t->failed && !a.oom && !b.oom) {
+      const char *x = (char *)a.data, *y = (char *)b.data;
+      const char *parts[] = {division ? "(+ (div " : "(- (% ", x, " ", y, ") ",
+                             division ? "" : "(* ", division ? "" : y,
+                             division ? "" : " ", "(as 'I64 (and (!= (% ", x, " ",
+                             y, ") 0) (!= (< ", x, " 0) (< ", y, " 0)))))",
+                             division ? "" : ")"};
+      for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
+        emit(t, parts[i]);
+    } else if (!t->failed) {
+      fail(t, RPG_OOM, "out of memory");
+    }
+    rpg_buf_free(&a);
+    rpg_buf_free(&b);
     return;
   }
   for (size_t i = 0; i < sizeof map / sizeof *map; i++) {

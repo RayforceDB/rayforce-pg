@@ -180,8 +180,13 @@ int main(void) {
   bad("SELECT sym FROM trades WHERE qty = '1.5'", "22P02", "type integer");
   bad("SELECT sym FROM trades WHERE px = 'x'", "22P02", "double precision");
   bad("SELECT sym FROM trades WHERE ok = 'maybe'", "22P02", "type boolean");
-  bad("SELECT qty / 2 FROM trades", "0A000", "integer division");
-  bad("SELECT qty % 2 FROM trades", "0A000", "operator %");
+  ok("SELECT qty / 2, qty % 3 FROM trades",
+     "(select {from: Trades _c0: (+ (div Qty 2) (as 'I64 (and (!= (% Qty 2) 0) "
+     "(!= (< Qty 0) (< 2 0))))) _c1: (- (% Qty 3) (* 3 (as 'I64 (and (!= (% Qty "
+     "3) 0) (!= (< Qty 0) (< 3 0))))))})",
+     "?column?,?column?");
+  bad("SELECT px % 2 FROM trades", "0A000", "operator % on these types");
+  bad("SELECT sym / 2 FROM trades", "0A000", "operator / on these types");
   bad("SELEC 1", "42601", "syntax error");
   bad("SELECT * FROM nope", "42P01", "relation \"nope\" does not exist");
   bad("SELECT nope FROM trades", "42703", "column \"nope\" does not exist");
