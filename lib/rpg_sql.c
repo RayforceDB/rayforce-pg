@@ -2710,6 +2710,15 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
   if (!use_table(t, ins->relation))
     return;
   const rpg_table_t *tb = t->table;
+  for (int c = 0; c < tb->ncols; c++) {
+    if (type_symbol(tb->cols[c].type) != NULL)
+      continue;
+    fail(t, RPG_UNSUPPORTED,
+         "INSERT into a table whose column \"%s\" has a type with no PostgreSQL "
+         "type is not supported",
+         tb->cols[c].name);
+    return;
+  }
 
   /* source[c]: which value of a row goes to column c, -1 for none. */
   int *source = malloc(((size_t)tb->ncols + 1) * sizeof *source);

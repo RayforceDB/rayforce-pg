@@ -34,9 +34,12 @@ static const rpg_column_t trades_cols[] = {
     {"Sym", RAY_SYM},       {"Qty", RAY_I64}, {"Px", RAY_F64}, {"Day", RAY_DATE},
     {"Ts", RAY_TIMESTAMP}, {"Tm", RAY_TIME}, {"Ok", RAY_BOOL}};
 static const rpg_column_t dup_cols[] = {{"Ab", RAY_I64}, {"AB", RAY_I64}};
+static const rpg_column_t blob_cols[] = {{"id", RAY_I64}, {"b", RAY_LIST}};
 static const rpg_table_t tables[] = {
-    {"Trades", trades_cols, 7, NULL, false}, {"dup", dup_cols, 2, NULL, false}};
-static const rpg_schema_t schema = {tables, 2};
+    {"Trades", trades_cols, 7, NULL, false},
+    {"dup", dup_cols, 2, NULL, false},
+    {"blobs", blob_cols, 2, NULL, false}};
+static const rpg_schema_t schema = {tables, 3};
 
 static int failures;
 
@@ -391,6 +394,8 @@ int main(void) {
      "version");
   bad("SELECT current_setting('nope')", "42704", "unrecognized configuration");
   bad("SHOW nope", "42704", "unrecognized configuration");
+  bad("INSERT INTO blobs VALUES (1, 'x')", "0A000", "column \"b\" has a type");
+  bad("INSERT INTO blobs (id) VALUES (1)", "0A000", "column \"b\" has a type");
   bad("BEGIN", "0A000", "a transaction is not supported");
   bad("COMMIT", "0A000", "a transaction is not supported");
   bad("ROLLBACK TO a", "0A000", "a transaction is not supported");
