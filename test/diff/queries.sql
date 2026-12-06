@@ -47,6 +47,7 @@ SELECT 1, 'a', 2.5, 1 + 2, true
 SELECT t.id, s.name FROM trades t JOIN syms s ON s.sym = t.sym ORDER BY t.id
 SELECT t.id, s.name FROM trades t, syms s WHERE s.sym = t.sym AND t.qty > 100 AND s.lot > 0 ORDER BY t.id
 SELECT NULL, id FROM trades ORDER BY id LIMIT 2
+SELECT -9007199254740993, 9007199254740993, -99999999999 + 1, -2.5, -1
 SELECT t.id, s.name, s.lot FROM trades t LEFT JOIN syms s ON t.sym = s.sym ORDER BY t.id
 SELECT t.id, s.name FROM trades t LEFT JOIN syms s ON t.sym = s.sym AND s.lot > 10 AND s.name <> 'x' ORDER BY t.id
 SELECT s.sym, t.id FROM trades t RIGHT JOIN syms s ON t.sym = s.sym AND t.qty > 100 ORDER BY s.sym, t.id

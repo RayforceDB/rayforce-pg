@@ -396,6 +396,9 @@ int main(void) {
   bad("SHOW nope", "42704", "unrecognized configuration");
   bad("INSERT INTO blobs VALUES (1, 'x')", "0A000", "column \"b\" has a type");
   bad("INSERT INTO blobs (id) VALUES (1)", "0A000", "column \"b\" has a type");
+  ok("SELECT -9007199254740993, 9007199254740993 FROM trades",
+     "(select {from: Trades _c0: -9007199254740993 _c1: 9007199254740993})",
+     "?column?,?column?");
   bad("BEGIN", "0A000", "a transaction is not supported");
   bad("COMMIT", "0A000", "a transaction is not supported");
   bad("ROLLBACK TO a", "0A000", "a transaction is not supported");

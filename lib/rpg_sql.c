@@ -440,6 +440,13 @@ static const char *func_name(const PgQuery__FuncCall *f) {
   return name ? name : "";
 }
 
+/* Whether a number's text is an integer's: digits, a minus before them
+ * when the parser folded one in. */
+static bool is_whole(const char *s) {
+  s += *s == '-';
+  return *s != '\0' && s[strspn(s, "0123456789")] == '\0';
+}
+
 static bool is_regtype(const PgQuery__TypeName *tn);
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
 static bool reads(tr_t *t, bool catalog);
@@ -499,8 +506,7 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     case PG_QUERY__A__CONST__VAL_IVAL:
       return RAY_I64;
     case PG_QUERY__A__CONST__VAL_FVAL:
-      return c->fval->fval[strspn(c->fval->fval, "0123456789")] ? RAY_F64
-                                                                : RAY_I64;
+      return is_whole(c->fval->fval) ? RAY_I64 : RAY_F64;
     case PG_QUERY__A__CONST__VAL_BOOLVAL:
       return RAY_BOOL;
     default:
@@ -1137,7 +1143,7 @@ static void tr_const(tr_t *t, const PgQuery__AConst *c, int8_t hint) {
   case PG_QUERY__A__CONST__VAL_FVAL: {
     /* An integer too wide for int4 arrives here too, as its digits. */
     const char *s = c->fval->fval;
-    if (s[strspn(s, "0123456789")] == '\0') {
+    if (is_whole(s)) {
       emit(t, s);
       break;
     }
