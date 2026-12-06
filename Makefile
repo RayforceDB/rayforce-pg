@@ -21,7 +21,7 @@ PGQ_LIB  := $(PG_QUERY)/libpg_query.a
 
 CC     ?= cc
 CFLAGS ?= -O2
-CFLAGS += -std=c17 -Wall -Wextra -Werror -I$(CORE)/include -I$(PG_QUERY)
+FLAGS   = $(CFLAGS) -std=c17 -Wall -Wextra -Werror -I$(CORE)/include -I$(PG_QUERY)
 LIBS    = -lm
 ifeq ($(UNAME_S),Linux)
   LIBS += -lpthread
@@ -47,7 +47,7 @@ $(PGQ_LIB):
 
 build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+	$(CC) $(FLAGS) -o $@ test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
 test: build/smoke
 	./build/smoke
