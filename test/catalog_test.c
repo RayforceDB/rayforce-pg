@@ -86,7 +86,8 @@ int main(void) {
       {"Sym", RAY_SYM}, {"Qty", RAY_I64}, {"Px", RAY_F64}, {"Day", RAY_DATE},
       {"Ts", RAY_TIMESTAMP}, {"Ok", RAY_BOOL}, {"Blob", RAY_LIST}};
   static const rpg_column_t notes[] = {{"id", RAY_I32}, {"it's \"x\"", RAY_STR}};
-  rpg_table_t tables[2 + 16] = {{"Trades", trades, 7, NULL}, {"notes", notes, 2, NULL}};
+  rpg_table_t tables[2 + 64] = {{"Trades", trades, 7, NULL, false},
+                                {"notes", notes, 2, NULL, false}};
   memcpy(tables + 2, rpg_catalog_tables, (size_t)rpg_catalog_ntables * sizeof *tables);
   schema = (rpg_schema_t){tables, 2 + rpg_catalog_ntables};
 
@@ -144,6 +145,69 @@ int main(void) {
   expect("SELECT relname FROM pg_class WHERE relname !~ 's$'", "");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^(a|b)$'",
          "ERROR 0A000 the regular expression");
+
+  /* What psql asks to describe one table: about it, its columns, and then
+   * what rayforce has none of. */
+  expect("SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN "
+         "pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname "
+         "OPERATOR(pg_catalog.~) '^(notes)$' COLLATE pg_catalog.default AND "
+         "pg_catalog.pg_table_is_visible(c.oid) ORDER BY 2, 3",
+         "16385|public|notes\n");
+  expect("SELECT c.relchecks, c.relkind, c.relhasindex, c.relhasrules, "
+         "c.relhastriggers, c.relrowsecurity, c.relforcerowsecurity, false AS "
+         "relhasoids, c.relispartition, '', c.reltablespace, CASE WHEN c.reloftype = 0 "
+         "THEN '' ELSE c.reloftype::pg_catalog.regtype::pg_catalog.text END, "
+         "c.relpersistence, c.relreplident, am.amname FROM pg_catalog.pg_class c LEFT "
+         "JOIN pg_catalog.pg_class tc ON (c.reltoastrelid = tc.oid) LEFT JOIN "
+         "pg_catalog.pg_am am ON (c.relam = am.oid) WHERE c.oid = '16385'",
+         "0|r|f|f|f|f|f|f|f||0||p|d|heap\n");
+  expect("SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), (SELECT "
+         "pg_catalog.pg_get_expr(d.adbin, d.adrelid, true) FROM pg_catalog.pg_attrdef d "
+         "WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef), "
+         "a.attnotnull, (SELECT c.collname FROM pg_catalog.pg_collation c, "
+         "pg_catalog.pg_type t WHERE c.oid = a.attcollation AND t.oid = a.atttypid AND "
+         "a.attcollation <> t.typcollation) AS attcollation, a.attidentity, "
+         "a.attgenerated FROM pg_catalog.pg_attribute a WHERE a.attrelid = '16384' AND "
+         "a.attnum > 5 AND NOT a.attisdropped ORDER BY a.attnum",
+         "Ok|boolean||f|||\nBlob|unknown||f|||\n");
+  expect("SELECT true as sametable, conname, pg_catalog.pg_get_constraintdef(r.oid, "
+         "true) as condef, conrelid::pg_catalog.regclass AS ontable FROM "
+         "pg_catalog.pg_constraint r WHERE r.conrelid = '16384' AND r.contype = 'f' "
+         "AND conparentid = 0 ORDER BY conname",
+         "");
+  expect("SELECT pubname, NULL, NULL FROM pg_catalog.pg_publication p JOIN "
+         "pg_catalog.pg_publication_namespace pn ON p.oid = pn.pnpubid JOIN "
+         "pg_catalog.pg_class pc ON pc.relnamespace = pn.pnnspid WHERE pc.oid ='16384' "
+         "UNION SELECT pubname, pg_catalog.pg_get_expr(pr.prqual, c.oid), NULL FROM "
+         "pg_catalog.pg_publication p JOIN pg_catalog.pg_publication_rel pr ON p.oid = "
+         "pr.prpubid JOIN pg_catalog.pg_class c ON c.oid = pr.prrelid ORDER BY 1",
+         "");
+  expect("SELECT c.oid::pg_catalog.regclass, c.relkind, inhdetachpending FROM "
+         "pg_catalog.pg_class c, pg_catalog.pg_inherits i WHERE c.oid = i.inhrelid "
+         "ORDER BY c.oid::pg_catalog.regclass::pg_catalog.text",
+         "");
+  /* No row is needed of an always empty table here, so the rest is read. */
+  expect("SELECT c.relname, d.adnum FROM pg_class c LEFT JOIN pg_attrdef d ON "
+         "d.adrelid = c.oid WHERE c.relname = 'notes'",
+         "notes|\n");
+  expect("SELECT count(*) FROM pg_constraint", "0\n");
+  expect("SELECT * FROM pg_inherits", "");
+  expect("SELECT relname FROM pg_class WHERE EXISTS (SELECT 1 FROM pg_index i WHERE "
+         "i.indrelid = pg_class.oid) OR relname = 'notes'",
+         "notes\n");
+  expect("SELECT (SELECT relname FROM pg_class) FROM pg_namespace",
+         "ERROR 0A000 a subquery in an expression");
+  /* What psql asks to list the databases. */
+  expect("SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), "
+         "pg_catalog.pg_encoding_to_char(d.encoding), CASE d.datlocprovider WHEN 'b' "
+         "THEN 'builtin' WHEN 'c' THEN 'libc' WHEN 'i' THEN 'icu' END, d.datcollate, "
+         "CASE WHEN pg_catalog.array_length(d.datacl, 1) = 0 THEN '(none)' ELSE "
+         "pg_catalog.array_to_string(d.datacl, E'\\n') END FROM pg_catalog.pg_database d "
+         "ORDER BY 1",
+         "rayforce|rayforce|UTF8|libc|C|\n");
+  expect("SELECT format_type(atttypid, atttypmod), atttypid::regtype FROM pg_attribute "
+         "WHERE attname = 'Qty'",
+         "bigint|bigint\n");
 
   expect("SELECT relname FROM pg_class c JOIN notes n ON n.id = c.oid",
          "ERROR 0A000 a statement that reads both the catalog and a table");

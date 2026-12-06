@@ -50,7 +50,19 @@ typedef struct {
   const char *schema; /* NULL: a table of rayforce. Else "pg_catalog" or
                          "information_schema": a table of the catalog, which
                          Rayfall reads under the name <schema>_<name> */
+  bool empty; /* a table of the catalog for what rayforce has none of: no
+                 row is ever in it, and a query that needs one has none
+                 either, whatever else it says */
 } rpg_table_t;
+
+/* The PostgreSQL types a column of rayforce is shown as. */
+typedef struct {
+  uint32_t oid;
+  const char *name; /* pg_type.typname: "int8" */
+  const char *sql;  /* as format_type writes it: "bigint" */
+} rpg_pg_type_t;
+extern const rpg_pg_type_t rpg_pg_types[];
+extern const int rpg_npg_types;
 
 typedef struct {
   const rpg_table_t *tables;

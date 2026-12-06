@@ -35,7 +35,7 @@ static const rpg_column_t trades_cols[] = {
     {"Ts", RAY_TIMESTAMP}, {"Tm", RAY_TIME}, {"Ok", RAY_BOOL}};
 static const rpg_column_t dup_cols[] = {{"Ab", RAY_I64}, {"AB", RAY_I64}};
 static const rpg_table_t tables[] = {
-    {"Trades", trades_cols, 7, NULL}, {"dup", dup_cols, 2, NULL}};
+    {"Trades", trades_cols, 7, NULL, false}, {"dup", dup_cols, 2, NULL, false}};
 static const rpg_schema_t schema = {tables, 2};
 
 static int failures;
@@ -285,7 +285,7 @@ int main(void) {
   bad("SELECT sym || qty FROM trades", "0A000", "not text");
   bad("SELECT ok IS UNKNOWN FROM trades", "0A000", "IS UNKNOWN");
   bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
-      "SubLink");
+      "a subquery in an expression");
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
   bad("SELECT * FROM trades, dup", "0A000", "more than one item");
   bad("SELECT * FROM trades JOIN dup ON true", "0A000", "no equality");

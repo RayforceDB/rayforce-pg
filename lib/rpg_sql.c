@@ -386,6 +386,23 @@ static const struct {
     {"pg_encoding_to_char", 1, RAY_STR, "\"UTF8\""},
 };
 
+const rpg_pg_type_t rpg_pg_types[] = {
+    {16, "bool", "boolean"},
+    {21, "int2", "smallint"},
+    {23, "int4", "integer"},
+    {20, "int8", "bigint"},
+    {700, "float4", "real"},
+    {701, "float8", "double precision"},
+    {25, "text", "text"},
+    {1082, "date", "date"},
+    {1083, "time", "time without time zone"},
+    {1114, "timestamp", "timestamp without time zone"},
+    {1186, "interval", "interval"},
+    {2950, "uuid", "uuid"},
+    {705, "unknown", "unknown"}, /* a type PostgreSQL has none for */
+};
+const int rpg_npg_types = sizeof rpg_pg_types / sizeof *rpg_pg_types;
+
 /* The operator's name: a plain one, or one written OPERATOR(pg_catalog.x). */
 static const char *op_name(const PgQuery__AExpr *e) {
   if (e->n_name == 2 && string_of(e->name[0]) != NULL &&
@@ -398,6 +415,10 @@ static const char *func_name(const PgQuery__FuncCall *f) {
   const char *name = f->n_funcname ? string_of(f->funcname[f->n_funcname - 1]) : NULL;
   return name ? name : "";
 }
+
+static bool is_regtype(const PgQuery__TypeName *tn);
+static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
+static bool reads(tr_t *t, bool catalog);
 
 /* The rayforce type a PostgreSQL type name stands for, 0 when none does. */
 static int8_t type_named(const PgQuery__TypeName *tn) {
@@ -496,9 +517,15 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   case PG_QUERY__NODE__NODE_BOOLEAN_TEST:
     return RAY_BOOL;
   case PG_QUERY__NODE__NODE_TYPE_CAST:
-    return type_named(n->type_cast->type_name);
+    return is_regtype(n->type_cast->type_name)
+               ? RAY_STR
+               : type_named(n->type_cast->type_name);
   case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
     return type_of(t, n->collate_clause->arg);
+  case PG_QUERY__NODE__NODE_SUB_LINK:
+    return n->sub_link->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK
+               ? RAY_STR
+               : RAY_BOOL;
   case PG_QUERY__NODE__NODE_COALESCE_EXPR:
     for (size_t i = 0; i < n->coalesce_expr->n_args; i++) {
       int8_t ty = type_of(t, n->coalesce_expr->args[i]);
@@ -526,6 +553,11 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (agg == NULL && (strcmp(fn, "round") == 0 || strcmp(fn, "substr") == 0 ||
                         strcmp(fn, "substring") == 0))
       return fn[0] == 'r' ? RAY_F64 : RAY_STR;
+    if (agg == NULL && (strcmp(fn, "format_type") == 0 ||
+                        strcmp(fn, "array_to_string") == 0))
+      return RAY_STR;
+    if (agg == NULL && strcmp(fn, "array_length") == 0)
+      return RAY_I32;
     for (size_t i = 0; agg == NULL && i < sizeof session / sizeof *session; i++)
       if (strcmp(fn, session[i].sql) == 0)
         return session[i].type;
@@ -925,7 +957,39 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
   }
 }
 
+/* The name of the type whose oid `n` is, as format_type and regtype write
+ * it; `other` is what a type not known is written as, NULL for its oid. */
+static void tr_type_name(tr_t *t, const PgQuery__Node *n, const char *other) {
+  char *x = capture(t, n, RAY_I32);
+  char oid[24];
+  if (x == NULL)
+    return;
+  for (int i = 0; i < rpg_npg_types; i++) {
+    snprintf(oid, sizeof oid, "%u", (unsigned)rpg_pg_types[i].oid);
+    EMIT(t, "(if (== ", x, " ", oid, ") \"", rpg_pg_types[i].sql, "\" ");
+  }
+  if (other != NULL)
+    EMIT(t, "\"", other, "\"");
+  else
+    EMIT(t, "(as 'STR ", x, ")");
+  for (int i = 0; i < rpg_npg_types; i++)
+    emit(t, ")");
+  free(x);
+}
+
+static bool is_regtype(const PgQuery__TypeName *tn) {
+  const char *name = tn->n_names ? string_of(tn->names[tn->n_names - 1]) : NULL;
+  return name != NULL && strcmp(name, "regtype") == 0 && tn->n_array_bounds == 0;
+}
+
 static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
+  if (is_regtype(c->type_name)) {
+    if (is_int(type_of(t, c->arg)))
+      tr_type_name(t, c->arg, NULL);
+    else
+      unsupported(t, "a cast to regtype of what is not an oid");
+    return;
+  }
   int8_t to = type_named(c->type_name);
   if (to == 0)
     unsupported(t, "this type");
@@ -941,6 +1005,17 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
       f->agg_distinct || f->agg_star || f->func_variadic)
     goto refused;
 
+  if (strcmp(name, "format_type") == 0 && f->n_args == 2 && is_int(arg)) {
+    tr_type_name(t, f->args[0], "???");
+    return;
+  }
+  /* An array is a column of the catalog that is always NULL, and so is
+   * what is made of it. */
+  if (arg == RAY_LIST && f->n_args == 2 &&
+      (strcmp(name, "array_length") == 0 || strcmp(name, "array_to_string") == 0)) {
+    emit(t, name[6] == 'l' ? "0Ni" : "\"\"");
+    return;
+  }
   for (size_t i = 0; i < sizeof session / sizeof *session; i++) {
     if (strcmp(name, session[i].sql) != 0 || (int)f->n_args != session[i].nargs)
       continue;
@@ -1385,6 +1460,23 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
     tr_expr(t, n->collate_clause->arg, hint); /* there is one collation */
     break;
+  case PG_QUERY__NODE__NODE_SUB_LINK: {
+    /* A subquery over an always empty table: it has no value, holds for
+     * no row. Any other would have to be run for each row. */
+    const PgQuery__SubLink *l = n->sub_link;
+    if (l->subselect->node_case != PG_QUERY__NODE__NODE_SELECT_STMT ||
+        !query_empty(t, l->subselect->select_stmt) || !reads(t, true))
+      unsupported(t, "a subquery in an expression");
+    else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK)
+      tr_null(t, type_symbol(hint) != NULL && hint != RAY_BOOL ? hint : RAY_STR);
+    else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXISTS_SUBLINK ||
+             (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__ANY_SUBLINK &&
+              l->n_oper_name == 0))
+      emit(t, "false");
+    else
+      unsupported(t, "this subquery");
+    break;
+  }
   case PG_QUERY__NODE__NODE_NULL_TEST: {
     bool is_null =
         n->null_test->nulltesttype == PG_QUERY__NULL_TEST_TYPE__IS_NULL;
@@ -1677,7 +1769,8 @@ static void add_query_source(tr_t *t, const char *name, const outs_t *o) {
 /* The table a name in FROM stands for. Without a schema it is one of
  * pg_catalog's before one of rayforce's, as PostgreSQL's search path has
  * it; "public" is where rayforce's tables are. */
-static const rpg_table_t *find_table(tr_t *t, const PgQuery__RangeVar *rv) {
+static const rpg_table_t *table_named(const tr_t *t, const PgQuery__RangeVar *rv,
+                                      bool *is_ambiguous) {
   const char *q = rv->schemaname != NULL && *rv->schemaname ? rv->schemaname : NULL;
   const char *name = rv->relname;
   const rpg_table_t *found = NULL;
@@ -1701,19 +1794,135 @@ static const rpg_table_t *find_table(tr_t *t, const PgQuery__RangeVar *rv) {
       }
     }
   }
+  *is_ambiguous = ambiguous;
+  return found;
+}
+
+/* Note that the statement reads the catalog, or rayforce's tables: it may
+ * not read both. */
+static bool reads(tr_t *t, bool catalog) {
+  if (t->ntables > 0 && catalog != t->res->catalog)
+    return unsupported(t, "a statement that reads both the catalog and a table");
+  t->ntables++;
+  t->res->catalog = catalog;
+  return true;
+}
+
+static const rpg_table_t *find_table(tr_t *t, const PgQuery__RangeVar *rv) {
+  const char *q = rv->schemaname != NULL && *rv->schemaname ? rv->schemaname : NULL;
+  const char *name = rv->relname;
+  bool ambiguous;
+  const rpg_table_t *found = table_named(t, rv, &ambiguous);
   if (found == NULL) {
     fail(t, RPG_NO_TABLE, "relation \"%s%s%s\" does not exist", q ? q : "",
          q ? "." : "", name);
   } else if (ambiguous) {
     fail(t, RPG_AMBIGUOUS, "relation \"%s\" is ambiguous", name);
-  } else if (t->ntables > 0 && (found->schema != NULL) != t->res->catalog) {
-    unsupported(t, "a statement that reads both the catalog and a table");
-  } else {
-    t->ntables++;
-    t->res->catalog = found->schema != NULL;
+  } else if (reads(t, found->schema != NULL)) {
     return found;
   }
   return NULL;
+}
+
+/* Whether an item of FROM has no rows whatever the tables hold: a row of
+ * an always empty table would be needed for one. */
+static bool from_empty(const tr_t *t, const PgQuery__Node *n) {
+  switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_RANGE_VAR: {
+    const PgQuery__RangeVar *rv = n->range_var;
+    bool ambiguous;
+    for (int i = 0; i < t->nctes; i++)
+      if (strcmp(t->ctes[i].name, rv->relname) == 0)
+        return false;
+    const rpg_table_t *tb = table_named(t, rv, &ambiguous);
+    return tb != NULL && tb->empty;
+  }
+  case PG_QUERY__NODE__NODE_JOIN_EXPR: {
+    const PgQuery__JoinExpr *j = n->join_expr;
+    bool l = from_empty(t, j->larg), r = from_empty(t, j->rarg);
+    return j->jointype == PG_QUERY__JOIN_TYPE__JOIN_INNER   ? l || r
+           : j->jointype == PG_QUERY__JOIN_TYPE__JOIN_LEFT  ? l
+           : j->jointype == PG_QUERY__JOIN_TYPE__JOIN_RIGHT ? r
+                                                            : l && r;
+  }
+  case PG_QUERY__NODE__NODE_RANGE_SUBSELECT:
+    return n->range_subselect->subquery->node_case ==
+               PG_QUERY__NODE__NODE_SELECT_STMT &&
+           query_empty(t, n->range_subselect->subquery->select_stmt);
+  default:
+    return false;
+  }
+}
+
+static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s) {
+  if (s->op != PG_QUERY__SET_OPERATION__SETOP_NONE)
+    return query_empty(t, s->larg) && query_empty(t, s->rarg);
+  if (s->n_group_clause == 0) /* an aggregate of no rows is still a row */
+    for (size_t i = 0; i < s->n_target_list; i++)
+      if (has_agg(s->target_list[i]->res_target->val))
+        return false;
+  for (size_t i = 0; i < s->n_from_clause; i++)
+    if (from_empty(t, s->from_clause[i]))
+      return true;
+  return false;
+}
+
+/* The result of a query that query_empty says has no rows: its columns,
+ * named as PostgreSQL names them, and no more of it read. A column whose
+ * type its expression does not tell without the tables is text. false: the
+ * columns cannot be told so, and nothing is written. */
+static bool tr_empty(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
+  while (s->op != PG_QUERY__SET_OPERATION__SETOP_NONE)
+    s = s->larg;
+  for (size_t i = 0; i < s->n_target_list; i++) {
+    const PgQuery__Node *v = s->target_list[i]->res_target->val;
+    if (v->node_case != PG_QUERY__NODE__NODE_COLUMN_REF)
+      continue;
+    const PgQuery__ColumnRef *c = v->column_ref;
+    if (c->n_fields == 0 ||
+        c->fields[c->n_fields - 1]->node_case != PG_QUERY__NODE__NODE_STRING)
+      return false; /* `*` needs the tables */
+  }
+  if (!reads(t, true))
+    return true;
+  rpg_buf_t cols = {0};
+  emit(t, "(table [");
+  for (size_t i = 0; i < s->n_target_list && !t->failed; i++) {
+    const PgQuery__ResTarget *rt = s->target_list[i]->res_target;
+    const PgQuery__Node *v = rt->val;
+    const char *name = rt->name != NULL && *rt->name ? rt->name : NULL;
+    if (name == NULL && v->node_case == PG_QUERY__NODE__NODE_COLUMN_REF)
+      name = string_of(v->column_ref->fields[v->column_ref->n_fields - 1]);
+    else if (name == NULL && v->node_case == PG_QUERY__NODE__NODE_FUNC_CALL)
+      name = func_name(v->func_call);
+    if (name == NULL)
+      name = "?column?";
+    int8_t type = type_of(t, v);
+    if (type_symbol(type) == NULL)
+      type = RAY_STR;
+    char key[24];
+    snprintf(key, sizeof key, "%s_c%d", i ? " " : "", o->n);
+    emit(t, key);
+    const char *parts[] = {" (as ", type_symbol(type), " [])"};
+    for (int k = 0; k < 3; k++)
+      rpg_put_bytes(&cols, parts[k], strlen(parts[k]));
+    int8_t *types = realloc(o->types, ((size_t)o->n + 1) * sizeof *types);
+    if (types != NULL) {
+      o->types = types;
+      types[o->n] = type;
+    }
+    if (types == NULL || !push(&o->exprs, &o->nexprs, strdup(key + (i ? 1 : 0))) ||
+        !push(&o->names, &o->n, strdup(name)))
+      fail(t, RPG_OOM, "out of memory");
+  }
+  emit(t, "] (list");
+  if (cols.len > 0)
+    rpg_put_bytes(&t->out, cols.data, cols.len);
+  emit(t, "))");
+  if (cols.oom)
+    fail(t, RPG_OOM, "out of memory");
+  rpg_buf_free(&cols);
+  return true;
 }
 
 static void emit_table(tr_t *t, const rpg_table_t *tb) {
@@ -1980,6 +2189,8 @@ static const PgQuery__Node *group_item(tr_t *t, const PgQuery__SelectStmt *s,
 /* A query, written to the output; its columns are _c0, _c1, ... and `o`
  * tells their names and types. Its FROM is a scope of its own. */
 static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
+  if (query_empty(t, s) && tr_empty(t, s, o))
+    return;
   bool distinct = s->n_distinct_clause > 0;
   const char *refused =
       distinct && s->distinct_clause[0]->node_case != PG_QUERY__NODE__NODE__NOT_SET

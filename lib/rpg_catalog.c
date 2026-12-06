@@ -46,12 +46,15 @@ enum {
 #define I RAY_I32
 #define S RAY_STR
 #define B RAY_BOOL
+#define A RAY_LIST /* an array: a column that is always NULL */
 #define COLS(...) (const rpg_column_t[]){__VA_ARGS__}, \
                   sizeof((const rpg_column_t[]){__VA_ARGS__}) / sizeof(rpg_column_t)
 
+#define EMPTY(name, ...) {name, COLS(__VA_ARGS__), "pg_catalog", true}
+
 /* In the order of the enum below. */
 const rpg_table_t rpg_catalog_tables[] = {
-    {"pg_namespace", COLS({"oid", I}, {"nspname", S}, {"nspowner", I}), "pg_catalog"},
+    {"pg_namespace", COLS({"oid", I}, {"nspname", S}, {"nspowner", I}), "pg_catalog", false},
     {"pg_class",
      COLS({"oid", I}, {"relname", S}, {"relnamespace", I}, {"reltype", I},
           {"reloftype", I}, {"relowner", I}, {"relam", I}, {"reltablespace", I},
@@ -59,68 +62,70 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"relkind", S}, {"relnatts", I}, {"relchecks", I}, {"relhasrules", B},
           {"relhastriggers", B}, {"relrowsecurity", B}, {"relforcerowsecurity", B},
           {"relispartition", B}, {"relreplident", S}),
-     "pg_catalog"},
+     "pg_catalog", false},
     {"pg_attribute",
      COLS({"attrelid", I}, {"attname", S}, {"atttypid", I}, {"attlen", I},
           {"attnum", I}, {"atttypmod", I}, {"attnotnull", B}, {"atthasdef", B},
           {"attidentity", S}, {"attgenerated", S}, {"attisdropped", B},
           {"attcollation", I}),
-     "pg_catalog"},
+     "pg_catalog", false},
     {"pg_type",
      COLS({"oid", I}, {"typname", S}, {"typnamespace", I}, {"typowner", I},
           {"typlen", I}, {"typtype", S}, {"typrelid", I}, {"typelem", I},
           {"typbasetype", I}, {"typtypmod", I}, {"typnotnull", B},
           {"typcollation", I}),
-     "pg_catalog"},
-    {"pg_am", COLS({"oid", I}, {"amname", S}), "pg_catalog"},
+     "pg_catalog", false},
+    {"pg_am", COLS({"oid", I}, {"amname", S}), "pg_catalog", false},
     {"pg_database",
      COLS({"oid", I}, {"datname", S}, {"datdba", I}, {"encoding", I},
           {"datlocprovider", S}, {"datistemplate", B}, {"datallowconn", B},
-          {"datcollate", S}, {"datctype", S}, {"datlocale", S}, {"daticurules", S}),
-     "pg_catalog"},
+          {"datcollate", S}, {"datctype", S}, {"datlocale", S}, {"daticulocale", S}, {"daticurules", S}, {"datacl", A}),
+     "pg_catalog", false},
     {"pg_roles", COLS({"oid", I}, {"rolname", S}, {"rolsuper", B}, {"rolcanlogin", B}),
-     "pg_catalog"},
+     "pg_catalog", false},
     {"pg_tables", COLS({"schemaname", S}, {"tablename", S}, {"tableowner", S}),
-     "pg_catalog"},
+     "pg_catalog", false},
     {"tables",
      COLS({"table_catalog", S}, {"table_schema", S}, {"table_name", S},
           {"table_type", S}),
-     "information_schema"},
+     "information_schema", false},
     {"columns",
      COLS({"table_catalog", S}, {"table_schema", S}, {"table_name", S},
           {"column_name", S}, {"ordinal_position", I}, {"is_nullable", S},
           {"data_type", S}, {"udt_name", S}),
-     "information_schema"},
+     "information_schema", false},
     {"schemata", COLS({"catalog_name", S}, {"schema_name", S}, {"schema_owner", S}),
-     "information_schema"},
+     "information_schema", false},
+    /* What rayforce has none of. */
+    EMPTY("pg_attrdef", {"oid", I}, {"adrelid", I}, {"adnum", I}, {"adbin", S}),
+    EMPTY("pg_collation", {"oid", I}, {"collname", S}, {"collnamespace", I}),
+    EMPTY("pg_constraint", {"oid", I}, {"conname", S}, {"connamespace", I},
+          {"contype", S}, {"conrelid", I}, {"confrelid", I}, {"conparentid", I},
+          {"conindid", I}),
+    EMPTY("pg_description", {"objoid", I}, {"classoid", I}, {"objsubid", I},
+          {"description", S}),
+    EMPTY("pg_index", {"indexrelid", I}, {"indrelid", I}, {"indisprimary", B},
+          {"indisunique", B}),
+    EMPTY("pg_inherits", {"inhrelid", I}, {"inhparent", I}, {"inhseqno", I},
+          {"inhdetachpending", B}),
+    EMPTY("pg_policy", {"oid", I}, {"polname", S}, {"polrelid", I}, {"polcmd", S},
+          {"polpermissive", B}),
+    EMPTY("pg_publication", {"oid", I}, {"pubname", S}, {"puballtables", B}),
+    EMPTY("pg_publication_namespace", {"oid", I}, {"pnpubid", I}, {"pnnspid", I}),
+    EMPTY("pg_publication_rel", {"oid", I}, {"prpubid", I}, {"prrelid", I}),
+    EMPTY("pg_statistic_ext", {"oid", I}, {"stxrelid", I}, {"stxname", S},
+          {"stxnamespace", I}, {"stxstattarget", I}),
+    EMPTY("pg_trigger", {"oid", I}, {"tgrelid", I}, {"tgname", S}),
 };
 enum {
   PG_NAMESPACE, PG_CLASS, PG_ATTRIBUTE, PG_TYPE, PG_AM, PG_DATABASE, PG_ROLES,
-  PG_TABLES, IS_TABLES, IS_COLUMNS, IS_SCHEMATA, NTABLES
+  PG_TABLES, IS_TABLES, IS_COLUMNS, IS_SCHEMATA, NFILLED
 };
+#define NTABLES ((int)(sizeof rpg_catalog_tables / sizeof *rpg_catalog_tables))
 const int rpg_catalog_ntables = NTABLES;
 
-/* The types a column of rayforce can be shown as. */
-static const struct {
-  uint32_t oid;
-  const char *name; /* pg_type.typname */
-  const char *sql;  /* information_schema's data_type */
-} types[] = {
-    {RPG_OID_BOOL, "bool", "boolean"},
-    {RPG_OID_INT2, "int2", "smallint"},
-    {RPG_OID_INT4, "int4", "integer"},
-    {RPG_OID_INT8, "int8", "bigint"},
-    {RPG_OID_FLOAT4, "float4", "real"},
-    {RPG_OID_FLOAT8, "float8", "double precision"},
-    {RPG_OID_TEXT, "text", "text"},
-    {RPG_OID_DATE, "date", "date"},
-    {RPG_OID_TIME, "time", "time without time zone"},
-    {RPG_OID_TIMESTAMP, "timestamp", "timestamp without time zone"},
-    {RPG_OID_INTERVAL, "interval", "interval"},
-    {RPG_OID_UUID, "uuid", "uuid"},
-    {RPG_OID_UNKNOWN, "unknown", "unknown"}, /* a type PostgreSQL has none for */
-};
-#define NTYPES ((int)(sizeof types / sizeof *types))
+#define types rpg_pg_types
+#define NTYPES rpg_npg_types
 
 static int type_index(int8_t ray_type) {
   uint32_t oid = rpg_type_oid(ray_type);
@@ -131,7 +136,7 @@ static int type_index(int8_t ray_type) {
 }
 
 typedef struct {
-  rpg_buf_t cols[NTABLES][24]; /* the values of each column so far */
+  rpg_buf_t cols[NFILLED][24]; /* the values of each column so far */
 } build_t;
 
 static void put(rpg_buf_t *b, const char *s) { rpg_put_bytes(b, s, strlen(s)); }
@@ -146,7 +151,9 @@ static void row(build_t *b, int table, ...) {
     rpg_buf_t *col = &b->cols[table][c];
     char num[16];
     put(col, " ");
-    if (t->cols[c].type == RAY_STR) {
+    if (t->cols[c].type == RAY_LIST) {
+      put(col, "\"\"");
+    } else if (t->cols[c].type == RAY_STR) {
       put(col, "\"");
       for (const char *s = va_arg(ap, const char *); *s; s++) {
         if (*s == '"' || *s == '\\')
@@ -178,7 +185,7 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
   row(b, IS_SCHEMATA, DATABASE_NAME, "information_schema", ROLE_NAME);
   row(b, PG_AM, AM_HEAP, "heap");
   row(b, PG_DATABASE, DATABASE, DATABASE_NAME, ROLE, 6, "c", false, true, "C", "C",
-      "", "");
+      "", "", "");
   row(b, PG_ROLES, ROLE, ROLE_NAME, true, true);
   for (int i = 0; i < NTYPES; i++)
     row(b, PG_TYPE, (int)types[i].oid, types[i].name, NS_CATALOG, ROLE,
@@ -216,14 +223,16 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
     }
     put(out, "] (list");
     for (int c = 0; c < t->ncols; c++) {
-      rpg_buf_t *col = &b->cols[i][c];
       int8_t ty = t->cols[c].type;
-      put(out, ty == RAY_STR ? " (as 'STR [" : ty == RAY_BOOL ? " (as 'B8 [" : " (as 'I32 [");
-      if (col->len > 0)
-        rpg_put_bytes(out, col->data, col->len);
+      put(out, ty == RAY_BOOL ? " (as 'B8 [" : ty == RAY_I32 ? " (as 'I32 [" : " (as 'STR [");
+      if (i < NFILLED) {
+        rpg_buf_t *col = &b->cols[i][c];
+        if (col->len > 0)
+          rpg_put_bytes(out, col->data, col->len);
+        out->oom = out->oom || col->oom;
+        rpg_buf_free(col);
+      }
       put(out, "])");
-      out->oom = out->oom || col->oom;
-      rpg_buf_free(col);
     }
     put(out, ")))\n");
   }
