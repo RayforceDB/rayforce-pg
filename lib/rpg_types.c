@@ -28,6 +28,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 uint32_t rpg_type_oid(int8_t ray_type) {
   switch (ray_type) {
@@ -214,4 +215,208 @@ void rpg_put_text(rpg_buf_t *b, ray_t *col, int64_t i) {
   size_t at = rpg_value_begin(b);
   rpg_put_bytes(b, p, n);
   rpg_value_end(b, at);
+}
+
+int8_t rpg_oid_type(uint32_t oid) {
+  switch (oid) {
+  case RPG_OID_BOOL:
+    return RAY_BOOL;
+  case RPG_OID_INT2:
+    return RAY_I16;
+  case RPG_OID_INT4:
+    return RAY_I32;
+  case RPG_OID_INT8:
+    return RAY_I64;
+  case RPG_OID_FLOAT4:
+    return RAY_F32;
+  case RPG_OID_FLOAT8:
+    return RAY_F64;
+  case RPG_OID_TEXT:
+  case RPG_OID_VARCHAR:
+  case RPG_OID_BPCHAR:
+    return RAY_STR;
+  case RPG_OID_DATE:
+    return RAY_DATE;
+  case RPG_OID_TIME:
+    return RAY_TIME;
+  case RPG_OID_TIMESTAMP:
+    return RAY_TIMESTAMP;
+  case RPG_OID_INTERVAL:
+    return RAY_TIMESPAN;
+  case RPG_OID_UUID:
+    return RAY_GUID;
+  default:
+    return 0;
+  }
+}
+
+static bool is_int_oid(uint32_t oid) {
+  return oid == RPG_OID_INT2 || oid == RPG_OID_INT4 || oid == RPG_OID_INT8;
+}
+
+static bool is_float_oid(uint32_t oid) {
+  return oid == RPG_OID_FLOAT4 || oid == RPG_OID_FLOAT8;
+}
+
+bool rpg_put_value(rpg_buf_t *b, ray_t *col, int64_t i, uint32_t oid,
+                   int16_t format) {
+  uint32_t own = rpg_type_oid(col->type);
+  bool widen = is_int_oid(own) && is_float_oid(oid);
+  if (own == 0 || (oid != own && oid != RPG_OID_TEXT && !widen &&
+                   !(is_int_oid(own) && is_int_oid(oid)) &&
+                   !(is_float_oid(own) && is_float_oid(oid))))
+    return false;
+  if (ray_vec_is_null(col, i)) {
+    rpg_value_null(b);
+    return true;
+  }
+  if (format == 0 || oid == RPG_OID_TEXT) {
+    if (!widen) {
+      rpg_put_text(b, col, i);
+      return true;
+    }
+    char s[32];
+    int n = fmt_float(s, sizeof s, (double)ray_vec_get_i64(col, i),
+                      oid == RPG_OID_FLOAT4);
+    size_t at = rpg_value_begin(b);
+    rpg_put_bytes(b, s, (size_t)n);
+    rpg_value_end(b, at);
+    return true;
+  }
+
+  int64_t v = is_float_oid(own) ? 0 : col->type == RAY_GUID ? 0
+                                                            : ray_vec_get_i64(col, i);
+  double f = is_float_oid(own) ? ray_vec_get_f64(col, i) : (double)v;
+  if ((oid == RPG_OID_INT2 && v != (int16_t)v) ||
+      (oid == RPG_OID_INT4 && v != (int32_t)v))
+    return false;
+  size_t at = rpg_value_begin(b);
+  switch (oid) {
+  case RPG_OID_BOOL:
+    rpg_put_u8(b, v != 0);
+    break;
+  case RPG_OID_INT2:
+    rpg_put_i16(b, (int16_t)v);
+    break;
+  case RPG_OID_INT4:
+  case RPG_OID_DATE: /* days from 2000-01-01, as rayforce counts them */
+    rpg_put_i32(b, (int32_t)v);
+    break;
+  case RPG_OID_INT8:
+    rpg_put_i64(b, v);
+    break;
+  case RPG_OID_FLOAT4: {
+    float g = (float)f;
+    uint32_t bits;
+    memcpy(&bits, &g, sizeof bits);
+    rpg_put_i32(b, (int32_t)bits);
+    break;
+  }
+  case RPG_OID_FLOAT8: {
+    uint64_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    rpg_put_i64(b, (int64_t)bits);
+    break;
+  }
+  case RPG_OID_TIME: /* microseconds */
+    rpg_put_i64(b, v * 1000);
+    break;
+  case RPG_OID_TIMESTAMP: /* microseconds from 2000-01-01 */
+    rpg_put_i64(b, floor_div(v, 1000));
+    break;
+  case RPG_OID_INTERVAL: /* microseconds, days, months */
+    rpg_put_i64(b, v / 1000);
+    rpg_put_i32(b, 0);
+    rpg_put_i32(b, 0);
+    break;
+  case RPG_OID_UUID:
+    rpg_put_bytes(b, ray_vec_get(col, i), 16);
+    break;
+  }
+  rpg_value_end(b, at);
+  return true;
+}
+
+static int64_t load_be(const uint8_t *p, size_t n) {
+  uint64_t v = (p[0] & 0x80) ? ~UINT64_C(0) : 0;
+  for (size_t i = 0; i < n; i++)
+    v = v << 8 | p[i];
+  return (int64_t)v;
+}
+
+bool rpg_binary_text(uint32_t oid, const uint8_t *data, size_t len,
+                     rpg_buf_t *out) {
+  static const struct {
+    uint32_t oid;
+    size_t len;
+  } sizes[] = {
+      {RPG_OID_BOOL, 1},   {RPG_OID_INT2, 2},   {RPG_OID_INT4, 4},
+      {RPG_OID_INT8, 8},   {RPG_OID_FLOAT4, 4}, {RPG_OID_FLOAT8, 8},
+      {RPG_OID_DATE, 4},   {RPG_OID_TIME, 8},   {RPG_OID_TIMESTAMP, 8},
+      {RPG_OID_UUID, 16},
+  };
+  char s[64];
+  size_t n = 0;
+  if (oid == RPG_OID_TEXT || oid == RPG_OID_VARCHAR || oid == RPG_OID_BPCHAR ||
+      oid == RPG_OID_UNKNOWN) {
+    if (memchr(data, 0, len) != NULL)
+      return false;
+    rpg_put_bytes(out, data, len);
+    return true;
+  }
+  size_t want = 0;
+  for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++)
+    if (sizes[k].oid == oid)
+      want = sizes[k].len;
+  if (want == 0 || len != want)
+    return false;
+
+  int64_t v = oid == RPG_OID_UUID ? 0 : load_be(data, len);
+  switch (oid) {
+  case RPG_OID_BOOL:
+    n = (size_t)snprintf(s, sizeof s, "%s", v ? "true" : "false");
+    break;
+  case RPG_OID_INT2:
+  case RPG_OID_INT4:
+  case RPG_OID_INT8:
+    n = (size_t)snprintf(s, sizeof s, "%" PRId64, v);
+    break;
+  case RPG_OID_FLOAT4: {
+    uint32_t bits = (uint32_t)v;
+    float g;
+    memcpy(&g, &bits, sizeof g);
+    n = (size_t)fmt_float(s, sizeof s, g, true);
+    break;
+  }
+  case RPG_OID_FLOAT8: {
+    double g;
+    memcpy(&g, &v, sizeof g);
+    n = (size_t)fmt_float(s, sizeof s, g, false);
+    break;
+  }
+  case RPG_OID_DATE:
+    n = (size_t)fmt_date(s, sizeof s, v);
+    break;
+  case RPG_OID_TIME:
+    if (v < 0 || v > INT64_C(86400000000))
+      return false;
+    n = (size_t)fmt_time_us(s, sizeof s, v, 6);
+    break;
+  case RPG_OID_TIMESTAMP: {
+    int64_t days = floor_div(v, INT64_C(86400000000));
+    n = (size_t)fmt_date(s, sizeof s, days);
+    s[n++] = ' ';
+    n += (size_t)fmt_time_us(s + n, sizeof s - n, v - days * INT64_C(86400000000), 6);
+    break;
+  }
+  case RPG_OID_UUID:
+    for (int k = 0; k < 16; k++) {
+      if (k == 4 || k == 6 || k == 8 || k == 10)
+        s[n++] = '-';
+      n += (size_t)snprintf(s + n, sizeof s - n, "%02x", data[k]);
+    }
+    break;
+  }
+  rpg_put_bytes(out, s, n);
+  return true;
 }

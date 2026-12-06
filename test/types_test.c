@@ -61,7 +61,43 @@ static void expect(const char *src, uint32_t oid, int n, const char **texts) {
       exit(1);
     }
     rpg_buf_free(&b);
+
+    /* The binary form, read back, is the same text. */
+    rpg_buf_t bin = {0}, back = {0};
+    CHECK(rpg_put_value(&bin, v, i, oid, 1) && !bin.oom && bin.len >= 4);
+    if (want == NULL) {
+      CHECK(bin.len == 4 && memcmp(bin.data, "\xff\xff\xff\xff", 4) == 0);
+    } else if (oid != RPG_OID_INTERVAL) {
+      CHECK(rpg_binary_text(oid, bin.data + 4, bin.len - 4, &back));
+      /* a time of day reads back to the microsecond, a bool as a word */
+      const char *text = oid == RPG_OID_BOOL ? (*want == 't' ? "true" : "false")
+                                             : want;
+      if (back.len != strlen(text) || memcmp(back.data, text, back.len) != 0) {
+        fprintf(stderr, "types: %s [%d]: binary reads back '%.*s', want '%s'\n",
+                src, i, (int)back.len, (const char *)back.data, text);
+        exit(1);
+      }
+    }
+    rpg_buf_free(&bin);
+    rpg_buf_free(&back);
   }
+  ray_release(v);
+}
+
+/* Element 0 of the vector `src` evaluates to, sent as `oid` in `format`, is
+ * the n bytes given; n < 0: it cannot be sent so. */
+static void sends(const char *src, uint32_t oid, int16_t format,
+                  const char *bytes, int n) {
+  ray_t *v = ray_eval_str(src);
+  CHECK(v != NULL && !RAY_IS_ERR(v));
+  rpg_buf_t b = {0};
+  bool ok = rpg_put_value(&b, v, 0, oid, format);
+  if (ok != (n >= 0) || (ok && (b.len != 4 + (size_t)n ||
+                                memcmp(b.data + 4, bytes, (size_t)n) != 0))) {
+    fprintf(stderr, "types: %s as %u in format %d: wrong bytes\n", src, oid, format);
+    exit(1);
+  }
+  rpg_buf_free(&b);
   ray_release(v);
 }
 
@@ -100,6 +136,36 @@ int main(void) {
          "hello", NULL, "a longer string than fits inline");
   EXPECT("(as 'GUID [\"e49a3eb4-5a61-488a-a195-b430d0cce14c\"])", RPG_OID_UUID,
          "e49a3eb4-5a61-488a-a195-b430d0cce14c");
+
+  sends("[1 2]", RPG_OID_INT8, 1, "\0\0\0\0\0\0\0\1", 8);
+  sends("[-2]", RPG_OID_INT4, 1, "\xff\xff\xff\xfe", 4);
+  sends("[70000]", RPG_OID_INT2, 1, NULL, -1);
+  sends("[3]", RPG_OID_FLOAT8, 1, "\x40\x08\0\0\0\0\0\0", 8);
+  sends("[3]", RPG_OID_FLOAT8, 0, "3", 1);
+  sends("[3i]", RPG_OID_INT8, 0, "3", 1);
+  sends("[1.5]", RPG_OID_FLOAT4, 1, "\x3f\xc0\0\0", 4);
+  sends("[1.5]", RPG_OID_INT8, 1, NULL, -1);
+  sends("[7]", RPG_OID_TEXT, 1, "7", 1);
+  sends("[2000.01.02]", RPG_OID_DATE, 1, "\0\0\0\1", 4);
+  sends("[2000.01.02]", RPG_OID_TEXT, 1, "2000-01-02", 10);
+  sends("[2000.01.02]", RPG_OID_INT4, 1, NULL, -1);
+  sends("[true]", RPG_OID_BOOL, 1, "\1", 1);
+  sends("[2000.01.01D00:00:00.000001999]", RPG_OID_TIMESTAMP, 1,
+        "\0\0\0\0\0\0\0\1", 8);
+  sends("[00:00:00.001]", RPG_OID_TIME, 1, "\0\0\0\0\0\0\x03\xe8", 8);
+  sends("(as 'TIMESPAN [1000000])", RPG_OID_INTERVAL, 1,
+        "\0\0\0\0\0\0\x03\xe8\0\0\0\0\0\0\0\0", 16);
+  sends("[\"abc\"]", RPG_OID_TEXT, 1, "abc", 3);
+
+  rpg_buf_t t = {0};
+  CHECK(!rpg_binary_text(RPG_OID_INT4, (const uint8_t *)"\0\0", 2, &t));
+  CHECK(!rpg_binary_text(RPG_OID_INTERVAL, (const uint8_t *)"", 0, &t));
+  CHECK(!rpg_binary_text(RPG_OID_TEXT, (const uint8_t *)"a\0b", 3, &t));
+  CHECK(rpg_binary_text(RPG_OID_VARCHAR, (const uint8_t *)"ab", 2, &t) &&
+        t.len == 2 && memcmp(t.data, "ab", 2) == 0);
+  rpg_buf_free(&t);
+  CHECK(rpg_oid_type(RPG_OID_INT4) == RAY_I32 && rpg_oid_type(RPG_OID_VARCHAR) == RAY_STR &&
+        rpg_oid_type(RPG_OID_UNKNOWN) == 0);
 
   CHECK(rpg_type_oid(RAY_LIST) == 0);
   CHECK(rpg_type_len(RPG_OID_TEXT) == -1 && rpg_type_len(RPG_OID_INT8) == 8);

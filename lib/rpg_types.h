@@ -54,8 +54,11 @@
 #define RPG_OID_INT2 21
 #define RPG_OID_INT4 23
 #define RPG_OID_TEXT 25
+#define RPG_OID_UNKNOWN 705
 #define RPG_OID_FLOAT4 700
 #define RPG_OID_FLOAT8 701
+#define RPG_OID_BPCHAR 1042
+#define RPG_OID_VARCHAR 1043
 #define RPG_OID_DATE 1082
 #define RPG_OID_TIME 1083
 #define RPG_OID_TIMESTAMP 1114
@@ -71,5 +74,22 @@ int16_t rpg_type_len(uint32_t oid);
 /* Append element i of `col` as one DataRow value in text format. `col` is a
  * vector of a type rpg_type_oid knows, and i is in range. */
 void rpg_put_text(rpg_buf_t *b, ray_t *col, int64_t i);
+
+/* The rayforce type values of a PostgreSQL type are read as, 0 for a type
+ * with none. */
+int8_t rpg_oid_type(uint32_t oid);
+
+/* Write row i of col as a value of type `oid`, in text (format 0) or binary
+ * (1). A number is given as any number type that holds it, and anything as
+ * text. false, with nothing written, when the column cannot be given as
+ * that type. */
+bool rpg_put_value(rpg_buf_t *b, ray_t *col, int64_t i, uint32_t oid,
+                   int16_t format);
+
+/* Append to `out` the text, in the type's input syntax, of a value of type
+ * `oid` given in binary. false when the bytes are no such value, or the type
+ * has no binary form here. */
+bool rpg_binary_text(uint32_t oid, const uint8_t *data, size_t len,
+                     rpg_buf_t *out);
 
 #endif /* RAYFORCE_PG_TYPES_H */
