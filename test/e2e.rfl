@@ -1,0 +1,9 @@
+(set Trades (table [Sym Qty Px Day Ts Ok Note Id]
+  (list (as 'SYM ["AAPL" "GOOG" "" "MSFT"])
+        [100 200 0Nl 400]
+        [1.5 2.25 0Nf 4.0]
+        [2026.07.10 2026.07.11 0Nd 2000.01.01]
+        [2026.07.10D09:30:00.123456789 2026.07.11D00:00:00.000000000 0Np 1999.12.31D23:59:59.000000000]
+        [true false true false]
+        ["first" "" "third row" "x"]
+        (as 'I32 [1 2 3 4]))))

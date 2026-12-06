@@ -2,7 +2,8 @@
 #
 #   make deps    fetch and build the pinned dependencies
 #   make rayforce-pg   build the service into build/
-#   make test    build and run the tests
+#   make test    build and run the unit tests
+#   make e2e     run psql against the service and a rayforce server
 #   make clean   remove build output (keeps deps/)
 #   make distclean
 #
@@ -77,10 +78,16 @@ test: build/smoke build/wire_test build/types_test build/sql_test
 	./build/types_test
 	./build/sql_test
 
+$(CORE)/rayforce: $(CORE_LIB)
+	$(MAKE) -C $(CORE) release $(if $(RAYFORCE_LOCAL_PATH),,RAY_VERSION=$(RAYFORCE_REF:v%=%))
+
+e2e: build/rayforce-pg $(CORE)/rayforce
+	./test/e2e.sh $(CORE)/rayforce build/rayforce-pg
+
 clean:
 	rm -rf build
 
 distclean: clean
 	rm -rf deps
 
-.PHONY: deps rayforce-pg test clean distclean
+.PHONY: deps rayforce-pg test e2e clean distclean
