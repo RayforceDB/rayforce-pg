@@ -1510,6 +1510,9 @@ static bool outs_add(tr_t *t, outs_t *o, const char *name,
   if (types != NULL) {
     o->types = types;
     types[o->n] = n ? type_of(t, n) : column->type;
+    /* a literal of no type of its own, a string or NULL, is text */
+    if (n != NULL && types[o->n] == 0 && n->node_case == PG_QUERY__NODE__NODE_A_CONST)
+      types[o->n] = RAY_STR;
   }
   if (types == NULL || t->out.oom || !push(&o->names, &o->n, strdup(name)) ||
       !push(&o->exprs, &o->nexprs,
