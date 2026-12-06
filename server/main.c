@@ -398,24 +398,27 @@ static bool put_rows(client_t *c, const rpg_sql_t *stmt, ray_t *tbl,
   return true;
 }
 
-/* One result table as RowDescription, DataRows and CommandComplete. */
-static void put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
+/* One result table as RowDescription, DataRows and CommandComplete.
+ * false: it cannot be given, and the client has been told. */
+static bool put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
   if (!check_table(c, stmt, tbl))
-    return;
+    return false;
   uint32_t *oids = malloc(((size_t)stmt->ncols + 1) * sizeof *oids);
   if (oids == NULL) {
     c->out.oom = true;
-    return;
+    return false;
   }
   for (int i = 0; i < stmt->ncols; i++)
     oids[i] = rpg_type_oid(ray_table_col_idx(tbl, i)->type);
   put_row_desc(c, stmt, oids, NULL, 0);
   free(oids);
   int64_t nrows = ray_table_nrows(tbl);
-  put_rows(c, stmt, tbl, NULL, NULL, 0, 0, nrows);
+  if (!put_rows(c, stmt, tbl, NULL, NULL, 0, 0, nrows))
+    return false;
   char tag[64];
   snprintf(tag, sizeof tag, "%s %" PRId64, stmt->tag, nrows);
   rpg_put_command_complete(&c->out, tag);
+  return true;
 }
 
 /* DEALLOCATE: forget the prepared statement named, or all. false, the
@@ -453,8 +456,9 @@ static bool run(client_t *c, const rpg_sql_t *stmt) {
     put_ray_error(c, res);
     return false;
   }
+  bool ok = true;
   if (stmt->kind == RPG_ROWS) {
-    put_table(c, stmt, res);
+    ok = put_table(c, stmt, res);
   } else if (stmt->kind == RPG_COUNT) {
     char tag[64];
     snprintf(tag, sizeof tag, "%s %" PRId64, stmt->tag,
@@ -464,7 +468,7 @@ static bool run(client_t *c, const rpg_sql_t *stmt) {
     rpg_put_command_complete(&c->out, stmt->tag);
   }
   ray_release(res);
-  return true;
+  return ok;
 }
 
 /* Run the statements of one Query message in turn; the first failure ends

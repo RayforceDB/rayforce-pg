@@ -102,7 +102,7 @@ public class JdbcTest {
     }
 
     // The tables, as the driver's metadata lists them.
-    try (ResultSet rs = c.getMetaData().getTables(null, null, "%", new String[] {"TABLE"})) {
+    try (ResultSet rs = c.getMetaData().getTables(null, null, "Trades", new String[] {"TABLE"})) {
       rs.next();
       same(rs.getString("TABLE_SCHEM") + "." + rs.getString("TABLE_NAME") + " "
           + rs.getString("TABLE_TYPE"), "public.Trades TABLE");

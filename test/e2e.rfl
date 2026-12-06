@@ -7,3 +7,4 @@
         [true false true false]
         ["first" "" "third row" "x"]
         (as 'I32 [1 2 3 4]))))
+(set Odd (table [a b] (list [1 2] (list [1 2] "x"))))

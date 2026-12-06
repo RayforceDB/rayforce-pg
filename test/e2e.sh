@@ -31,6 +31,15 @@ if PGPASSWORD=wrong psql "$conn" -X -Atc "SELECT * FROM trades" >"$out" 2>&1; th
 fi
 grep -q "password authentication failed" "$out"
 
+# A statement that fails ends its Query message: the one behind it is not run.
+PGPASSWORD=secret psql "$conn" -X -At \
+  -c "SELECT * FROM odd; CREATE TABLE after_error (a int)" >"$out" 2>&1 || true
+grep -q "no PostgreSQL type" "$out"
+if PGPASSWORD=secret psql "$conn" -X -Atc "SELECT * FROM after_error" >"$out" 2>&1; then
+  echo "e2e: a statement ran after one that failed" >&2
+  exit 1
+fi
+
 # Over TLS, with the certificate checked: more than a megabyte each way.
 pad=$(printf '%04000d' 7)
 {
