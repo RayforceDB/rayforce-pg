@@ -13,7 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        cflags: ["-O2", "-O1 -g -fsanitize=address,undefined"]
     runs-on: ${{ matrix.os }}
+    env:
+      CFLAGS: ${{ matrix.cflags }}
     steps:
       - uses: actions/checkout@v4
 
@@ -25,19 +28,23 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install postgresql@17 openssl@3 pkgconf && echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
 
+      # The dependencies are built as they ship, whatever the flags of the tests.
+      - name: Dependencies
+        run: env -u CFLAGS make deps deps/rayforce/rayforce CC=clang
+
       - name: Unit tests
-        run: make test CC=clang
+        run: make test CC=clang CFLAGS="$CFLAGS"
 
       - name: End-to-end tests
-        run: make e2e CC=clang
+        run: make e2e CC=clang CFLAGS="$CFLAGS"
 
       - name: Differential tests (Linux)
         if: runner.os == 'Linux'
-        run: make diff CC=clang PG_BIN=$(pg_config --bindir)
+        run: make diff CC=clang CFLAGS="$CFLAGS" PG_BIN=$(pg_config --bindir)
 
       - name: Differential tests (macOS)
         if: runner.os == 'macOS'
-        run: make diff CC=clang
+        run: make diff CC=clang CFLAGS="$CFLAGS"
 
       - uses: actions/setup-go@v5
         with:
@@ -48,4 +55,4 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "psycopg[binary]"
-          make drivers CC=clang PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg jdbc pgx"
+          make drivers CC=clang CFLAGS="$CFLAGS" PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg jdbc pgx"
