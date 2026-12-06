@@ -53,9 +53,14 @@ build/wire_test: test/wire_test.c lib/rpg_wire.c lib/rpg_wire.h
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/wire_test.c lib/rpg_wire.c
 
-test: build/smoke build/wire_test
+build/types_test: test/types_test.c lib/rpg_types.c lib/rpg_types.h lib/rpg_wire.c lib/rpg_wire.h $(CORE_LIB)
+	@mkdir -p build
+	$(CC) $(FLAGS) -o $@ test/types_test.c lib/rpg_types.c lib/rpg_wire.c $(CORE_LIB) $(LIBS)
+
+test: build/smoke build/wire_test build/types_test
 	./build/smoke
 	./build/wire_test
+	./build/types_test
 
 clean:
 	rm -rf build
