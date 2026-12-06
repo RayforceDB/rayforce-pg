@@ -167,6 +167,17 @@ int main(void) {
   CHECK(rpg_oid_type(RPG_OID_INT4) == RAY_I32 && rpg_oid_type(RPG_OID_VARCHAR) == RAY_STR &&
         rpg_oid_type(RPG_OID_UNKNOWN) == 0);
 
+  CHECK(strcmp(rpg_error_sqlstate("type"), "42804") == 0);
+  CHECK(strcmp(rpg_error_sqlstate("restricted"), "42501") == 0);
+  CHECK(strcmp(rpg_error_sqlstate("cancel"), "57014") == 0);
+  CHECK(strcmp(rpg_error_sqlstate("no such code"), "XX000") == 0);
+  ray_t *err = ray_eval_str("(+ 1 \"a\")");
+  CHECK(RAY_IS_ERR(err) && strcmp(rpg_error_sqlstate(ray_err_code(err)), "42804") == 0);
+  ray_error_free(err);
+  err = ray_eval_str("(nope 1)");
+  CHECK(RAY_IS_ERR(err) && strcmp(rpg_error_sqlstate(ray_err_code(err)), "42704") == 0);
+  ray_error_free(err);
+
   CHECK(rpg_type_oid(RAY_LIST) == 0);
   CHECK(rpg_type_len(RPG_OID_TEXT) == -1 && rpg_type_len(RPG_OID_INT8) == 8);
 

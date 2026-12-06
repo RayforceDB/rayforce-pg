@@ -420,3 +420,36 @@ bool rpg_binary_text(uint32_t oid, const uint8_t *data, size_t len,
   rpg_put_bytes(out, s, n);
   return true;
 }
+
+const char *rpg_error_sqlstate(const char *ray_code) {
+  static const struct {
+    const char *code;
+    const char *sqlstate;
+  } map[] = {
+      {"oom", "53200"},        /* out_of_memory */
+      {"memory", "53200"},
+      {"reserve", "53200"},
+      {"limit", "54000"},      /* program_limit_exceeded */
+      {"type", "42804"},       /* datatype_mismatch */
+      {"schema", "42804"},
+      {"domain", "22023"},     /* invalid_parameter_value */
+      {"value", "22023"},
+      {"length", "22023"},
+      {"rank", "22023"},
+      {"range", "22003"},      /* numeric_value_out_of_range */
+      {"index", "22003"},
+      {"arity", "42883"},      /* undefined_function */
+      {"name", "42704"},       /* undefined_object */
+      {"parse", "42601"},      /* syntax_error */
+      {"nyi", "0A000"},        /* feature_not_supported */
+      {"cancel", "57014"},     /* query_canceled */
+      {"access", "42501"},     /* insufficient_privilege */
+      {"restricted", "42501"},
+      {"io", "58030"},         /* io_error */
+      {"corrupt", "XX001"},    /* data_corrupted */
+  };
+  for (size_t i = 0; i < sizeof map / sizeof *map; i++)
+    if (strcmp(ray_code, map[i].code) == 0)
+      return map[i].sqlstate;
+  return "XX000";
+}

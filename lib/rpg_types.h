@@ -92,4 +92,8 @@ bool rpg_put_value(rpg_buf_t *b, ray_t *col, int64_t i, uint32_t oid,
 bool rpg_binary_text(uint32_t oid, const uint8_t *data, size_t len,
                      rpg_buf_t *out);
 
+/* The SQLSTATE a rayforce error code ("type", "domain", ...) is reported
+ * as; XX000 for a code with none of its own. */
+const char *rpg_error_sqlstate(const char *ray_code);
+
 #endif /* RAYFORCE_PG_TYPES_H */

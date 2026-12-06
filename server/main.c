@@ -226,7 +226,7 @@ static void put_ray_error(client_t *c, ray_t *err) {
   const char *text = ray_err_msg(err);
   snprintf(msg, sizeof msg, "%s%s%s", ray_err_code(err), text ? ": " : "",
            text ? text : "");
-  rpg_put_error(&c->out, "ERROR", "XX000", msg);
+  rpg_put_error(&c->out, "ERROR", rpg_error_sqlstate(ray_err_code(err)), msg);
   ray_error_free(err);
 }
 
