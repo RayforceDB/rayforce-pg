@@ -53,6 +53,15 @@ def connect(login=True):
     return sock
 
 
+# Before it has logged in a client may not send a message of any size: the
+# claim alone, with no body behind it, is refused.
+sock = connect(login=False)
+sock.sendall(b"p" + struct.pack("!I", 200 * 1024 * 1024))
+k, body = read(sock)
+assert k == b"E" and b"08P01" in body, (k, body)
+assert read(sock)[0] is None
+sock.close()
+
 # A message of type 0 is no Close.
 sock = connect()
 sock.sendall(msg(b"P", b"keep\0SELECT 1\0\0\0") + msg(b"S", b""))

@@ -54,9 +54,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_CLIENTS 256 /* the core serves at most 256 IPC connections */
+#define LOGIN_SECONDS 60 /* a client has this long to log in, as PostgreSQL */
 
 enum { ST_STARTUP, ST_PASSWORD, ST_READY };
 
@@ -85,6 +87,7 @@ typedef struct {
 
 typedef struct {
   int fd; /* -1: free slot */
+  time_t since; /* when it connected */
   SSL *ssl;   /* NULL: the connection is not encrypted */
   short want; /* what TLS waits for, POLLIN or POLLOUT, to go on; 0: nothing */
   int state;
@@ -892,6 +895,14 @@ static void client_process(client_t *c) {
       }
     } else {
       rpg_msg_t m;
+      /* Until it has logged in a client has a password to send, no more. */
+      const uint8_t *at = c->in.data + off;
+      if (c->state != ST_READY && c->in.len - off >= 5 &&
+          (((uint32_t)at[1] << 24) | ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 8) |
+           at[4]) > RPG_MAX_STARTUP) {
+        fatal(c, "08P01", "invalid length of a message before login");
+        break;
+      }
       rc = rpg_read_msg(c->in.data + off, c->in.len - off, &m, &used);
       if (rc == RPG_OK)
         on_msg(c, &m);
@@ -1016,6 +1027,7 @@ static void accept_client(int lfd) {
   memset(c, 0, sizeof *c);
   c->fd = fd;
   c->ipc = -1;
+  c->since = time(NULL);
 }
 
 /* "HOST:PORT" or "PORT" into host (default given) and port. */
@@ -1104,7 +1116,11 @@ int main(int argc, char **argv) {
               ? clients[i].want
               : (short)(POLLIN | (clients[i].sent < clients[i].out.len ? POLLOUT : 0));
     }
-    if (poll(fds, MAX_CLIENTS + 1, -1) < 0) {
+    /* While a client has yet to log in, wake to see whether its time is up. */
+    bool waiting = false;
+    for (int i = 0; i < MAX_CLIENTS && !waiting; i++)
+      waiting = clients[i].fd >= 0 && clients[i].state != ST_READY;
+    if (poll(fds, MAX_CLIENTS + 1, waiting ? 1000 : -1) < 0) {
       if (errno == EINTR)
         continue;
       perror("rayforce-pg: poll");
@@ -1125,6 +1141,11 @@ int main(int argc, char **argv) {
       if (!alive)
         client_close(c);
     }
+    time_t now = time(NULL);
+    for (int i = 0; i < MAX_CLIENTS; i++)
+      if (clients[i].fd >= 0 && clients[i].state != ST_READY &&
+          now - clients[i].since > LOGIN_SECONDS)
+        client_close(&clients[i]);
     if (fds[0].revents & POLLIN)
       accept_client(lfd);
   }
