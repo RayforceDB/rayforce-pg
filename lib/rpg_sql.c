@@ -240,13 +240,16 @@ static const char *agg_name(const PgQuery__Node *n) {
   return NULL;
 }
 
+static bool any_agg(PgQuery__Node **nodes, size_t n);
+
 /* Whether an aggregate is called anywhere in the expression. */
 static bool has_agg(const PgQuery__Node *n) {
   if (n == NULL)
     return false;
   switch (n->node_case) {
   case PG_QUERY__NODE__NODE_FUNC_CALL:
-    return agg_name(n) != NULL;
+    return agg_name(n) != NULL ||
+           any_agg(n->func_call->args, n->func_call->n_args);
   case PG_QUERY__NODE__NODE_A_EXPR:
     return has_agg(n->a_expr->lexpr) || has_agg(n->a_expr->rexpr);
   case PG_QUERY__NODE__NODE_BOOL_EXPR:
@@ -256,9 +259,98 @@ static bool has_agg(const PgQuery__Node *n) {
     return false;
   case PG_QUERY__NODE__NODE_NULL_TEST:
     return has_agg(n->null_test->arg);
+  case PG_QUERY__NODE__NODE_BOOLEAN_TEST:
+    return has_agg(n->boolean_test->arg);
+  case PG_QUERY__NODE__NODE_TYPE_CAST:
+    return has_agg(n->type_cast->arg);
+  case PG_QUERY__NODE__NODE_LIST:
+    return any_agg(n->list->items, n->list->n_items);
+  case PG_QUERY__NODE__NODE_COALESCE_EXPR:
+    return any_agg(n->coalesce_expr->args, n->coalesce_expr->n_args);
+  case PG_QUERY__NODE__NODE_CASE_EXPR:
+    return has_agg(n->case_expr->arg) || has_agg(n->case_expr->defresult) ||
+           any_agg(n->case_expr->args, n->case_expr->n_args);
+  case PG_QUERY__NODE__NODE_CASE_WHEN:
+    return has_agg(n->case_when->expr) || has_agg(n->case_when->result);
   default:
     return false;
   }
+}
+
+static bool any_agg(PgQuery__Node **nodes, size_t n) {
+  for (size_t i = 0; i < n; i++)
+    if (has_agg(nodes[i]))
+      return true;
+  return false;
+}
+
+/* The scalar functions: PostgreSQL's name, rayforce's, the argument count,
+ * and the result type (0: the argument's). */
+static const struct {
+  const char *sql;
+  const char *rayfall;
+  int nargs;
+  int8_t type;
+} scalars[] = {
+    {"upper", "upper", 1, RAY_STR},   {"lower", "lower", 1, RAY_STR},
+    {"btrim", "trim", 1, RAY_STR},    {"octet_length", "strlen", 1, RAY_I64},
+    {"abs", "abs", 1, 0},             {"floor", "floor", 1, RAY_F64},
+    {"ceil", "ceil", 1, RAY_F64},     {"ceiling", "ceil", 1, RAY_F64},
+    {"sqrt", "sqrt", 1, RAY_F64},
+};
+
+static const char *func_name(const PgQuery__FuncCall *f) {
+  const char *name = f->n_funcname ? string_of(f->funcname[f->n_funcname - 1]) : NULL;
+  return name ? name : "";
+}
+
+/* The rayforce type a PostgreSQL type name stands for, 0 when none does. */
+static int8_t type_named(const PgQuery__TypeName *tn) {
+  static const struct {
+    const char *name;
+    int8_t type;
+  } types[] = {
+      {"int2", RAY_I16},        {"int4", RAY_I32},      {"int8", RAY_I64},
+      {"float4", RAY_F32},      {"float8", RAY_F64},    {"text", RAY_STR},
+      {"varchar", RAY_STR},     {"bpchar", RAY_STR},    {"bool", RAY_BOOL},
+      {"date", RAY_DATE},       {"time", RAY_TIME},     {"timestamp", RAY_TIMESTAMP},
+      {"interval", RAY_TIMESPAN}, {"uuid", RAY_GUID},
+  };
+  const char *name = tn->n_names ? string_of(tn->names[tn->n_names - 1]) : NULL;
+  if (name == NULL || tn->n_array_bounds > 0 || tn->setof || tn->pct_type)
+    return 0;
+  for (size_t i = 0; i < sizeof types / sizeof *types; i++)
+    if (strcmp(name, types[i].name) == 0)
+      return types[i].type;
+  return 0;
+}
+
+static const char *type_symbol(int8_t type) {
+  switch (type) {
+  case RAY_I16:
+    return "'I16";
+  case RAY_I32:
+    return "'I32";
+  case RAY_I64:
+    return "'I64";
+  case RAY_F32:
+    return "'F32";
+  case RAY_F64:
+    return "'F64";
+  case RAY_STR:
+    return "'STR";
+  case RAY_DATE:
+    return "'DATE";
+  default:
+    return NULL;
+  }
+}
+
+static bool is_text(int8_t type) { return type == RAY_STR || type == RAY_SYM; }
+
+static bool is_string_const(const PgQuery__Node *n) {
+  return n->node_case == PG_QUERY__NODE__NODE_A_CONST && !n->a_const->isnull &&
+         n->a_const->val_case == PG_QUERY__A__CONST__VAL_SVAL;
 }
 
 /* The rayforce type an expression evaluates to; 0 when it is not known, and
@@ -292,10 +384,16 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   case PG_QUERY__NODE__NODE_A_EXPR: {
     const PgQuery__AExpr *e = n->a_expr;
     const char *op = e->n_name == 1 ? string_of(e->name[0]) : NULL;
-    if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || op == NULL)
+    if (e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_NULLIF)
+      return type_of(t, e->lexpr);
+    if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP)
+      return RAY_BOOL; /* LIKE, IN, BETWEEN */
+    if (op == NULL)
       return 0;
     if (is_comparison(op))
       return RAY_BOOL;
+    if (strcmp(op, "||") == 0)
+      return RAY_STR;
     int8_t r = type_of(t, e->rexpr);
     int8_t l = e->lexpr ? type_of(t, e->lexpr) : r;
     if (is_float(l) || is_float(r))
@@ -306,9 +404,41 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   }
   case PG_QUERY__NODE__NODE_BOOL_EXPR:
   case PG_QUERY__NODE__NODE_NULL_TEST:
+  case PG_QUERY__NODE__NODE_BOOLEAN_TEST:
     return RAY_BOOL;
+  case PG_QUERY__NODE__NODE_TYPE_CAST:
+    return type_named(n->type_cast->type_name);
+  case PG_QUERY__NODE__NODE_COALESCE_EXPR:
+    for (size_t i = 0; i < n->coalesce_expr->n_args; i++) {
+      int8_t ty = type_of(t, n->coalesce_expr->args[i]);
+      if (ty != 0)
+        return ty;
+    }
+    return 0;
+  case PG_QUERY__NODE__NODE_CASE_EXPR: {
+    const PgQuery__CaseExpr *c = n->case_expr;
+    bool text = false;
+    for (size_t i = 0; i <= c->n_args; i++) {
+      const PgQuery__Node *r = i < c->n_args ? c->args[i]->case_when->result
+                                             : c->defresult;
+      int8_t ty = r ? type_of(t, r) : 0;
+      if (ty != 0)
+        return ty;
+      text = text || (r != NULL && is_string_const(r));
+    }
+    return text ? RAY_STR : 0;
+  }
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
     const char *agg = agg_name(n);
+    const PgQuery__FuncCall *f = n->func_call;
+    const char *fn = func_name(f);
+    if (agg == NULL && (strcmp(fn, "round") == 0 || strcmp(fn, "substr") == 0 ||
+                        strcmp(fn, "substring") == 0))
+      return fn[0] == 'r' ? RAY_F64 : RAY_STR;
+    for (size_t i = 0; agg == NULL && i < sizeof scalars / sizeof *scalars; i++)
+      if (strcmp(fn, scalars[i].sql) == 0)
+        return scalars[i].type ? scalars[i].type
+                               : f->n_args ? type_of(t, f->args[0]) : 0;
     if (agg == NULL)
       return 0;
     if (strcmp(agg, "count") == 0)
@@ -456,11 +586,249 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
 
 static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint);
 
+/* A NULL of a known type; rayforce has no untyped one to put in a column. */
+static void tr_null(tr_t *t, int8_t type) {
+  const char *null = type == RAY_I64         ? "0Nl"
+                     : type == RAY_I32       ? "0Ni"
+                     : type == RAY_F64       ? "0Nf"
+                     : type == RAY_DATE      ? "0Nd"
+                     : type == RAY_TIME      ? "0Nt"
+                     : type == RAY_TIMESTAMP ? "0Np"
+                     : type == RAY_TIMESPAN  ? "0Nn"
+                     : is_text(type)         ? "\"\""
+                                             : NULL;
+  if (null != NULL)
+    emit(t, null);
+  else
+    unsupported(t, type ? "a NULL of this type" : "a NULL of no known type");
+}
+
+/* An expression as owned Rayfall text, written as the current output would
+ * be; NULL, with the failure reported, when it does not translate. */
+static char *capture(tr_t *t, const PgQuery__Node *n, int8_t hint) {
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  tr_expr(t, n, hint);
+  rpg_put_bytes(&t->out, "", 1);
+  rpg_buf_t text = swap_out(t, saved);
+  if (!t->failed && text.oom)
+    fail(t, RPG_OOM, "out of memory");
+  if (t->failed) {
+    rpg_buf_free(&text);
+    return NULL;
+  }
+  return (char *)text.data;
+}
+
+static void emit_all(tr_t *t, const char *const *parts, size_t n) {
+  for (size_t i = 0; i < n; i++)
+    emit(t, parts[i]);
+}
+#define EMIT(t, ...)                                                           \
+  emit_all(t, (const char *const[]){__VA_ARGS__},                              \
+           sizeof((const char *const[]){__VA_ARGS__}) / sizeof(char *))
+
+/* A LIKE pattern as rayforce's glob: % is *, _ is ?, a backslash takes the
+ * next character literally, and glob's own specials are bracketed. */
+static void tr_like_pattern(tr_t *t, const char *p) {
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  for (; *p; p++) {
+    if (*p == '%')
+      emit(t, "*");
+    else if (*p == '_')
+      emit(t, "?");
+    else {
+      if (*p == '\\' && p[1] != '\0')
+        p++;
+      char lit[4] = {'[', *p, ']', '\0'};
+      if (strchr("*?[", *p) != NULL)
+        emit(t, lit);
+      else
+        rpg_put_bytes(&t->out, p, 1);
+    }
+  }
+  rpg_put_bytes(&t->out, "", 1);
+  rpg_buf_t glob = swap_out(t, saved);
+  if (glob.oom)
+    fail(t, RPG_OOM, "out of memory");
+  else
+    emit_string(t, (char *)glob.data);
+  rpg_buf_free(&glob);
+}
+
+/* LIKE, IN, BETWEEN and NULLIF: the forms of A_Expr that are no operator. */
+static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
+  const char *op = e->n_name == 1 ? string_of(e->name[0]) : "";
+  bool negated = op != NULL && (op[0] == '!' || strcmp(op, "<>") == 0);
+  int8_t lt = type_of(t, e->lexpr);
+  char *x = NULL;
+
+  switch (e->kind) {
+  case PG_QUERY__A__EXPR__KIND__AEXPR_LIKE:
+  case PG_QUERY__A__EXPR__KIND__AEXPR_ILIKE:
+    if (!is_string_const(e->rexpr)) {
+      unsupported(t, "LIKE with a pattern that is not a constant");
+      return;
+    }
+    emit(t, negated ? "(not (" : "(");
+    emit(t, e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_LIKE ? "like " : "ilike ");
+    tr_expr(t, e->lexpr, RAY_STR);
+    emit(t, " ");
+    tr_like_pattern(t, e->rexpr->a_const->sval->sval);
+    emit(t, negated ? "))" : ")");
+    return;
+
+  case PG_QUERY__A__EXPR__KIND__AEXPR_IN: {
+    if (e->rexpr->node_case != PG_QUERY__NODE__NODE_LIST) {
+      unsupported(t, "this IN form");
+      return;
+    }
+    const PgQuery__List *l = e->rexpr->list;
+    /* Constants of one kind make a vector to look in; anything else is
+     * compared one by one. */
+    bool vector = l->n_items > 0;
+    for (size_t i = 0; i < l->n_items && vector; i++)
+      vector = l->items[i]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+               !l->items[i]->a_const->isnull &&
+               l->items[i]->a_const->val_case == l->items[0]->a_const->val_case;
+    if ((x = capture(t, e->lexpr, 0)) == NULL)
+      return;
+    emit(t, negated ? "(not " : "");
+    emit(t, vector ? "(in " : "(or");
+    if (vector)
+      EMIT(t, x, " [");
+    for (size_t i = 0; i < l->n_items && !t->failed; i++) {
+      if (vector) {
+        emit(t, i ? " " : "");
+        tr_expr(t, l->items[i], lt);
+      } else {
+        EMIT(t, " (== ", x, " ");
+        tr_expr(t, l->items[i], lt);
+        emit(t, ")");
+      }
+    }
+    emit(t, vector ? "])" : ")");
+    emit(t, negated ? ")" : "");
+    break;
+  }
+
+  case PG_QUERY__A__EXPR__KIND__AEXPR_BETWEEN:
+  case PG_QUERY__A__EXPR__KIND__AEXPR_NOT_BETWEEN: {
+    const PgQuery__List *l = e->rexpr->list;
+    negated = e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_NOT_BETWEEN;
+    if ((x = capture(t, e->lexpr, 0)) == NULL)
+      return;
+    EMIT(t, negated ? "(not " : "", "(and (>= ", x, " ");
+    tr_expr(t, l->items[0], lt);
+    EMIT(t, ") (<= ", x, " ");
+    tr_expr(t, l->items[1], lt);
+    emit(t, negated ? ")))" : "))");
+    break;
+  }
+
+  case PG_QUERY__A__EXPR__KIND__AEXPR_NULLIF:
+    if ((x = capture(t, e->lexpr, 0)) == NULL)
+      return;
+    EMIT(t, "(if (== ", x, " ");
+    tr_expr(t, e->rexpr, lt);
+    emit(t, ") ");
+    tr_null(t, lt);
+    EMIT(t, " ", x, ")");
+    break;
+
+  default:
+    unsupported(t, "this operator form");
+  }
+  free(x);
+}
+
+/* CAST and ::. A string literal is read in the target type's input syntax. */
+static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
+  int8_t to = type_named(c->type_name);
+  int8_t from = type_of(t, c->arg);
+  const char *sym = type_symbol(to);
+  if (to == 0) {
+    unsupported(t, "this type");
+    return;
+  }
+  if (is_string_const(c->arg)) {
+    tr_literal(t, c->arg->a_const->sval->sval, to);
+    return;
+  }
+  if (from == to || (is_text(from) && is_text(to))) {
+    tr_expr(t, c->arg, to);
+    return;
+  }
+  bool plain = (is_int(from) && (is_int(to) || is_float(to))) ||
+               (is_float(from) && is_float(to)) ||
+               ((is_int(from) || from == RAY_BOOL) && to == RAY_STR) ||
+               (from == RAY_TIMESTAMP && to == RAY_DATE);
+  if (sym != NULL && plain) {
+    EMIT(t, "(as ", sym, " ");
+    tr_expr(t, c->arg, 0);
+    emit(t, ")");
+  } else if (sym != NULL && is_float(from) && is_int(to)) {
+    /* PostgreSQL rounds a fraction of one half to the even neighbour. */
+    char *x = capture(t, c->arg, 0);
+    if (x != NULL)
+      EMIT(t, "(as ", sym, " (if (== (- ", x, " (floor ", x,
+           ")) 0.5) (* 2 (round (/ ", x, " 2))) (round ", x, ")))");
+    free(x);
+  } else {
+    unsupported(t, "this cast");
+  }
+}
+
+/* A call of a function that is no aggregate. */
+static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
+  const char *name = func_name(f);
+  int8_t arg = f->n_args ? type_of(t, f->args[0]) : 0;
+  if (f->over != NULL || f->agg_filter != NULL || f->n_agg_order > 0 ||
+      f->agg_distinct || f->agg_star || f->func_variadic)
+    goto refused;
+
+  for (size_t i = 0; i < sizeof scalars / sizeof *scalars; i++) {
+    if (strcmp(name, scalars[i].sql) != 0 || (int)f->n_args != scalars[i].nargs)
+      continue;
+    EMIT(t, "(", scalars[i].rayfall, " ");
+    tr_expr(t, f->args[0], scalars[i].type == RAY_STR ? RAY_STR : 0);
+    emit(t, ")");
+    return;
+  }
+  if (strcmp(name, "round") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
+    /* Half to even, as PostgreSQL rounds a double precision. */
+    char *x = capture(t, f->args[0], 0);
+    if (x != NULL && is_int(arg))
+      EMIT(t, "(as 'F64 ", x, ")");
+    else if (x != NULL)
+      EMIT(t, "(if (== (- ", x, " (floor ", x, ")) 0.5) (* 2 (round (/ ", x,
+           " 2))) (round ", x, "))");
+    free(x);
+    return;
+  }
+  if ((strcmp(name, "substr") == 0 || strcmp(name, "substring") == 0) &&
+      f->n_args == 3 && type_of(t, f->args[1]) == RAY_I64 &&
+      f->args[1]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+      f->args[1]->a_const->val_case == PG_QUERY__A__CONST__VAL_IVAL &&
+      f->args[1]->a_const->ival->ival >= 1) {
+    char from[16];
+    snprintf(from, sizeof from, " %d ", f->args[1]->a_const->ival->ival);
+    emit(t, "(substr ");
+    tr_expr(t, f->args[0], RAY_STR);
+    emit(t, from);
+    tr_expr(t, f->args[2], RAY_I64);
+    emit(t, ")");
+    return;
+  }
+refused:
+  fail(t, RPG_UNSUPPORTED, "function %s with these arguments is not supported",
+       name);
+}
+
 /* `hint` is the type the constant stands next to, 0 for none. */
 static void tr_const(tr_t *t, const PgQuery__AConst *c, int8_t hint) {
   char num[32];
   if (c->isnull) {
-    unsupported(t, "a NULL literal");
+    tr_null(t, hint);
     return;
   }
   switch (c->val_case) {
@@ -499,7 +867,11 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
       {"/", "/"},
   };
   const char *op = e->n_name == 1 ? string_of(e->name[0]) : NULL;
-  if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || op == NULL) {
+  if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP) {
+    tr_special(t, e);
+    return;
+  }
+  if (op == NULL) {
     unsupported(t, "this operator form");
     return;
   }
@@ -516,6 +888,19 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
     return;
   }
   int8_t lt = type_of(t, e->lexpr), rt = type_of(t, e->rexpr);
+  if (strcmp(op, "||") == 0) {
+    if (!(is_text(lt) || is_string_const(e->lexpr)) ||
+        !(is_text(rt) || is_string_const(e->rexpr))) {
+      unsupported(t, "|| of values that are not text");
+      return;
+    }
+    emit(t, "(concat ");
+    tr_expr(t, e->lexpr, RAY_STR);
+    emit(t, " ");
+    tr_expr(t, e->rexpr, RAY_STR);
+    emit(t, ")");
+    return;
+  }
   bool division = strcmp(op, "/") == 0, modulo = strcmp(op, "%") == 0;
   if ((division && !is_float(lt) && !is_float(rt)) || modulo) {
     if (!is_int(lt) || !is_int(rt)) {
@@ -668,13 +1053,70 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
     const PgQuery__FuncCall *f = n->func_call;
     const char *agg = agg_name(n);
-    if (agg != NULL) {
+    if (agg != NULL)
       tr_agg(t, f, agg);
-    } else {
-      const char *name =
-          f->n_funcname ? string_of(f->funcname[f->n_funcname - 1]) : NULL;
-      fail(t, RPG_UNSUPPORTED, "function %s is not supported", name ? name : "");
+    else
+      tr_call(t, f);
+    break;
+  }
+  case PG_QUERY__NODE__NODE_TYPE_CAST:
+    tr_cast(t, n->type_cast);
+    break;
+  case PG_QUERY__NODE__NODE_COALESCE_EXPR: {
+    /* (if (nil? a) <the rest> a), from the last argument back. */
+    const PgQuery__CoalesceExpr *c = n->coalesce_expr;
+    int8_t ty = type_of(t, n);
+    size_t open = 0;
+    for (size_t i = 0; i + 1 < c->n_args && !t->failed; i++, open++) {
+      char *x = capture(t, c->args[i], ty);
+      if (x != NULL)
+        EMIT(t, "(if (nil? ", x, ") ");
+      free(x);
     }
+    tr_expr(t, c->args[c->n_args - 1], ty);
+    for (size_t i = open; i-- > 0 && !t->failed;) {
+      emit(t, " ");
+      tr_expr(t, c->args[i], ty);
+      emit(t, ")");
+    }
+    break;
+  }
+  case PG_QUERY__NODE__NODE_CASE_EXPR: {
+    const PgQuery__CaseExpr *c = n->case_expr;
+    int8_t ty = type_of(t, n);
+    int8_t arg = c->arg ? type_of(t, c->arg) : 0;
+    char *x = c->arg ? capture(t, c->arg, 0) : NULL;
+    for (size_t i = 0; i < c->n_args && !t->failed; i++) {
+      const PgQuery__CaseWhen *w = c->args[i]->case_when;
+      emit(t, "(if ");
+      if (x != NULL)
+        EMIT(t, "(== ", x, " ");
+      tr_expr(t, w->expr, x ? arg : RAY_BOOL);
+      emit(t, x ? ") " : " ");
+      tr_expr(t, w->result, ty);
+      emit(t, " ");
+    }
+    if (c->defresult != NULL)
+      tr_expr(t, c->defresult, ty);
+    else
+      tr_null(t, ty);
+    for (size_t i = 0; i < c->n_args; i++)
+      emit(t, ")");
+    free(x);
+    break;
+  }
+  case PG_QUERY__NODE__NODE_BOOLEAN_TEST: {
+    PgQuery__BoolTestType k = n->boolean_test->booltesttype;
+    bool is = k == PG_QUERY__BOOL_TEST_TYPE__IS_TRUE ||
+              k == PG_QUERY__BOOL_TEST_TYPE__IS_NOT_FALSE;
+    if (!is && k != PG_QUERY__BOOL_TEST_TYPE__IS_FALSE &&
+        k != PG_QUERY__BOOL_TEST_TYPE__IS_NOT_TRUE) {
+      unsupported(t, "IS UNKNOWN");
+      break;
+    }
+    emit(t, is ? "" : "(not ");
+    tr_expr(t, n->boolean_test->arg, RAY_BOOL);
+    emit(t, is ? "" : ")");
     break;
   }
   case PG_QUERY__NODE__NODE_A_CONST:
@@ -744,6 +1186,54 @@ static bool outs_add(tr_t *t, outs_t *o, const char *name,
   return true;
 }
 
+/* The name PostgreSQL gives an output column with no alias. */
+static const char *out_name(tr_t *t, const PgQuery__Node *n) {
+  const char *name = NULL;
+  switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_COLUMN_REF: {
+    const rpg_column_t *c = column_of(t, n->column_ref);
+    return c ? c->name : NULL;
+  }
+  case PG_QUERY__NODE__NODE_FUNC_CALL:
+    return func_name(n->func_call);
+  case PG_QUERY__NODE__NODE_TYPE_CAST: {
+    const PgQuery__TypeName *tn = n->type_cast->type_name;
+    name = out_name(t, n->type_cast->arg);
+    if (name != NULL && strcmp(name, "?column?") != 0)
+      return name;
+    return tn->n_names ? string_of(tn->names[tn->n_names - 1]) : name;
+  }
+  case PG_QUERY__NODE__NODE_CASE_EXPR:
+    name = n->case_expr->defresult ? out_name(t, n->case_expr->defresult) : NULL;
+    return name != NULL && strcmp(name, "?column?") != 0 ? name : "case";
+  case PG_QUERY__NODE__NODE_COALESCE_EXPR:
+    return "coalesce";
+  case PG_QUERY__NODE__NODE_A_EXPR:
+    if (n->a_expr->kind == PG_QUERY__A__EXPR__KIND__AEXPR_NULLIF)
+      return "nullif";
+    return "?column?";
+  default:
+    return "?column?";
+  }
+}
+
+/* The output a bare name in ORDER BY means: its index, -1 when no output
+ * has the name, -2 when outputs that differ share it. */
+static int find_out(const outs_t *o, const char *name) {
+  int found = -1;
+  bool folded = name_is_folded(name);
+  for (int i = 0; i < o->n; i++) {
+    if (strcmp(o->names[i], name) != 0 &&
+        !(folded && strcasecmp(o->names[i], name) == 0))
+      continue;
+    if (found >= 0 && strcmp(o->exprs[found], o->exprs[i]) != 0)
+      return -2;
+    if (found < 0)
+      found = i;
+  }
+  return found;
+}
+
 static void tr_targets(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
   for (size_t i = 0; i < s->n_target_list && !t->failed; i++) {
     const PgQuery__ResTarget *r = s->target_list[i]->res_target;
@@ -770,13 +1260,10 @@ static void tr_targets(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
     }
 
     const char *name = r->name;
-    if (name == NULL || *name == '\0') {
-      const rpg_column_t *c = ref ? column_of(t, ref) : NULL;
-      const char *agg = agg_name(r->val);
-      if (t->failed)
-        return;
-      name = c ? c->name : agg ? agg : "?column?";
-    }
+    if (name == NULL || *name == '\0')
+      name = out_name(t, r->val);
+    if (t->failed || name == NULL)
+      return;
     if (!outs_add(t, o, name, r->val, NULL))
       return;
   }
@@ -816,7 +1303,7 @@ static void tr_sort(tr_t *t, const PgQuery__SelectStmt *s, const outs_t *o,
       const char *name =
           ref && ref->n_fields == 1 ? string_of(ref->fields[0]) : NULL;
       if (name != NULL)
-        out = find_name(name, o->names, o->n, sizeof *o->names);
+        out = find_out(o, name);
       if (out == -2) {
         fail(t, RPG_AMBIGUOUS, "ORDER BY \"%s\" is ambiguous", name);
         return;

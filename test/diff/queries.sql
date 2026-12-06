@@ -27,3 +27,18 @@ SELECT qty * 2 AS d, count(*) FROM trades GROUP BY d ORDER BY d LIMIT 2
 SELECT id, qty * 2 FROM trades ORDER BY qty * 2 DESC
 SELECT id, qty / 3, qty % 3, -qty / 3, -qty % 3, qty / -7, qty % -7, (0 - qty) / -7, id / 2 FROM trades ORDER BY id
 SELECT count(*) / 4, count(*) % 4, max(qty) / count(*) FROM trades
+SELECT id FROM trades WHERE sym LIKE 'A%' ORDER BY id
+SELECT id FROM trades WHERE sym LIKE '_OO_' OR sym NOT LIKE '%O%' ORDER BY id
+SELECT id FROM trades WHERE sym ILIKE 'goo%' ORDER BY id
+SELECT id FROM trades WHERE sym IN ('AAPL', 'IBM') AND qty NOT IN (7, 8) ORDER BY id
+SELECT id FROM trades WHERE qty IN (id * 100, 7) ORDER BY id
+SELECT id FROM trades WHERE px BETWEEN 1.5 AND 4 AND day NOT BETWEEN '2026-07-11' AND '2026-07-12' ORDER BY id
+SELECT id, CASE WHEN qty > 100 THEN 'big' WHEN qty > 50 THEN 'mid' ELSE 'small' END, CASE sym WHEN 'IBM' THEN 1 ELSE 0 END FROM trades ORDER BY id
+SELECT id, CASE WHEN ok THEN qty END, CASE WHEN ok THEN sym END, nullif(sym, 'GOOG'), coalesce(nullif(qty, 7), -1) FROM trades ORDER BY id
+SELECT id, CAST(px AS int), px::bigint, qty::float8, id::bigint + qty, ts::date, (-px)::int FROM trades ORDER BY 1
+SELECT id::text FROM trades ORDER BY 1
+SELECT id FROM trades WHERE day = '2026-07-10'::date AND ts > CAST('2026-07-10 10:00' AS timestamp)
+SELECT id, upper(sym), lower(sym), sym || '-' || sym, substr(sym, 2, 2), trim(sym), octet_length(sym) FROM trades ORDER BY id
+SELECT id, abs(-qty), floor(px), ceil(px), round(px), sqrt(px * 4), round(qty) FROM trades ORDER BY id
+SELECT id FROM trades WHERE ok IS TRUE AND (qty > 60) IS NOT FALSE ORDER BY id
+SELECT upper(sym) AS u, sum(CASE WHEN ok THEN qty ELSE 0 END), count(*) FROM trades GROUP BY upper(sym) HAVING max(px)::int IN (4, 10) ORDER BY u

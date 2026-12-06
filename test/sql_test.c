@@ -174,6 +174,25 @@ int main(void) {
   bad("SELECT sum(qty) OVER () FROM trades", "0A000", "window function");
   bad("SELECT sum(qty) FILTER (WHERE ok) FROM trades", "0A000", "aggregate form");
   bad("SELECT *, count(*) FROM trades", "0A000", "* in a grouped");
+  ok("SELECT sym FROM trades WHERE sym LIKE 'a\\%_*%' AND sym NOT ILIKE 'B%' "
+     "AND qty IN (1, 2) AND sym NOT IN ('a', sym) AND px BETWEEN 1 AND 2.5",
+     "(select {from: Trades _c0: Sym where: (and (like Sym \"a%?[*]*\") (not "
+     "(ilike Sym \"B*\")) (in Qty [1 2]) (not (or (== Sym \"a\") (== Sym "
+     "Sym))) (and (>= Px 1) (<= Px 2.5)))})",
+     "Sym");
+  ok("SELECT CASE WHEN qty > 10 THEN 'big' ELSE 'small' END, CASE ok WHEN true "
+     "THEN qty END, coalesce(qty, 0), nullif(qty, 10), CAST(px AS int), "
+     "qty::float8, '2026-07-10'::date, sym || '!' FROM trades",
+     "(select {from: Trades _c0: (if (> Qty 10) \"big\" \"small\") _c1: (if "
+     "(== Ok true) Qty 0Nl) _c2: (if (nil? Qty) 0 Qty) _c3: (if (== Qty 10) 0Nl "
+     "Qty) _c4: (as 'I32 (if (== (- Px (floor Px)) 0.5) (* 2 (round (/ Px 2))) "
+     "(round Px))) _c5: (as 'F64 Qty) _c6: 2026.07.10 _c7: (concat Sym "
+     "\"!\")})",
+     "case,case,coalesce,nullif,Px,Qty,date,?column?");
+  ok("SELECT qty, qty FROM trades ORDER BY qty",
+     "(select {from: Trades _c0: Qty _c1: Qty asc: _c0})", "Qty,Qty");
+  bad("SELECT qty, qty::int4 FROM trades ORDER BY qty", "42702", "ambiguous");
+  bad("SELECT qty, px AS qty FROM trades ORDER BY qty", "42702", "ambiguous");
   bad("SELECT sym FROM trades WHERE day = 'tomorrow'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = '2026-13-01'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE ts = '2026-07-10 25:00'", "22007", "timestamp");
@@ -201,8 +220,17 @@ int main(void) {
   bad("SELECT sym FROM trades OFFSET 2", "0A000", "OFFSET without LIMIT");
   bad("SELECT sym FROM trades LIMIT qty", "0A000", "LIMIT takes");
   bad("SELECT 1", "0A000", "SELECT without FROM");
-  bad("SELECT upper(sym) FROM trades", "0A000", "function upper");
-  bad("SELECT NULL FROM trades", "0A000", "NULL literal");
+  bad("SELECT md5(sym) FROM trades", "0A000", "function md5");
+  bad("SELECT length(sym) FROM trades", "0A000", "function length");
+  bad("SELECT upper(sym, sym) FROM trades", "0A000", "function upper");
+  bad("SELECT NULL FROM trades", "0A000", "NULL of no known type");
+  bad("SELECT sym FROM trades WHERE sym LIKE sym", "0A000", "not a constant");
+  bad("SELECT qty::numeric FROM trades", "0A000", "this type");
+  bad("SELECT day::text FROM trades", "0A000", "this cast");
+  bad("SELECT sym || qty FROM trades", "0A000", "not text");
+  bad("SELECT ok IS UNKNOWN FROM trades", "0A000", "IS UNKNOWN");
+  bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
+      "SubLink");
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
   bad("SELECT * FROM trades, dup", "0A000", "more than one table");
   bad("SELECT * FROM trades JOIN dup ON true", "0A000", "JoinExpr");
