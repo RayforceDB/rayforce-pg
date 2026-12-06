@@ -39,6 +39,11 @@ jobs:
         if: runner.os == 'macOS'
         run: make diff CC=clang
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
       - name: Driver tests
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
