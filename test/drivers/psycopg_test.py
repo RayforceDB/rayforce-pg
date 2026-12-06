@@ -84,6 +84,33 @@ for sql, params, state in (
         same(e.sqlstate, state)
 same(rows("SELECT 1"), [(1,)])
 
+# A statement described before it is bound, as pgx and others do: the types
+# of its parameters and columns come from its text alone, and the rows are
+# then asked for in binary with no description of the portal.
+pg = conn.pgconn
+res = pg.prepare(b"s1", b"SELECT id, qty, px * 2, day, sym, count(*) FROM trades "
+                        b"WHERE qty > $1 AND sym <> $2 GROUP BY id, qty, px, day, sym "
+                        b"ORDER BY id LIMIT $3")
+same(res.status, psycopg.pq.ExecStatus.COMMAND_OK)
+res = pg.describe_prepared(b"s1")
+same([res.param_type(i) for i in range(res.nparams)], [20, 25, 20])
+same([res.ftype(i) for i in range(res.nfields)], [23, 20, 701, 1082, 25, 20])
+same([res.fname(i) for i in range(res.nfields)],
+     [b"Id", b"Qty", b"?column?", b"Day", b"Sym", b"count"])
+res = pg.exec_prepared(b"s1", [(150).to_bytes(8, "big"), b"none", (1).to_bytes(8, "big")],
+                       [1, 0, 1], 1)
+same(res.status, psycopg.pq.ExecStatus.TUPLES_OK)
+same([res.get_value(0, i) for i in range(6)],
+     [(2).to_bytes(4, "big"), (200).to_bytes(8, "big"), bytes.fromhex("4012000000000000"),
+      (9688).to_bytes(4, "big"), b"GOOG", (1).to_bytes(8, "big")])
+res = pg.exec_(b"DEALLOCATE s1")
+same(res.status, psycopg.pq.ExecStatus.COMMAND_OK)
+same(pg.describe_prepared(b"s1").status, psycopg.pq.ExecStatus.FATAL_ERROR)
+
+# A column whose type the text does not tell is refused, not guessed.
+res = pg.prepare(b"s2", b"SELECT $1 FROM trades")
+same(pg.describe_prepared(b"s2").error_field(psycopg.pq.DiagnosticField.SQLSTATE), b"42P18")
+
 # Rows fetched a few at a time.
 with conn.cursor() as cur:
     cur.execute("SELECT id FROM trades ORDER BY id")
