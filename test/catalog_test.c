@@ -251,6 +251,8 @@ int main(void) {
   expect("SELECT c.relname, n.nspname FROM pg_class c LEFT JOIN pg_namespace n ON "
          "n.oid = c.relnamespace AND c.relname = 'notes'",
          "ERROR 0A000 an outer join on a condition between its sides");
+  /* What Grafana asks before it builds a query. */
+  expect("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'", "");
   /* What psql asks to list the databases. */
   expect("SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), "
          "pg_catalog.pg_encoding_to_char(d.encoding), CASE d.datlocprovider WHEN 'b' "

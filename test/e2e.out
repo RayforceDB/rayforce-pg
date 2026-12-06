@@ -21,4 +21,6 @@ Note|text|||
 Id|integer|||
 Sym|text
 Qty|bigint
+17.0
+1700
 ERROR:  a transaction is not supported

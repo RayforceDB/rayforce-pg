@@ -105,6 +105,7 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"conindid", I}),
     EMPTY("pg_description", {"objoid", I}, {"classoid", I}, {"objsubid", I},
           {"description", S}),
+    EMPTY("pg_extension", {"oid", I}, {"extname", S}, {"extversion", S}),
     EMPTY("pg_index", {"indexrelid", I}, {"indrelid", I}, {"indisprimary", B},
           {"indisunique", B}),
     EMPTY("pg_inherits", {"inhrelid", I}, {"inhparent", I}, {"inhseqno", I},
@@ -188,8 +189,8 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
   row(b, PG_DATABASE, DATABASE, DATABASE_NAME, ROLE, 6, "c", false, true, "C", "C",
       "", "", "");
   row(b, PG_ROLES, ROLE, ROLE_NAME, true, true);
-  row(b, PG_SETTINGS, "max_index_keys", "32");
-  row(b, PG_SETTINGS, "server_version", "17.0");
+  for (int i = 0; i < rpg_nsettings; i++)
+    row(b, PG_SETTINGS, rpg_settings[i].name, rpg_settings[i].value);
   for (int i = 0; i < NTYPES; i++)
     row(b, PG_TYPE, (int)types[i].oid, types[i].name, NS_CATALOG, ROLE,
         (int)rpg_type_len(types[i].oid), types[i].oid == RPG_OID_UNKNOWN ? "p" : "b",

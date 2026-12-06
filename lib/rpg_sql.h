@@ -64,6 +64,14 @@ typedef struct {
 extern const rpg_pg_type_t rpg_pg_types[];
 extern const int rpg_npg_types;
 
+/* The settings SHOW, current_setting() and pg_settings tell of. */
+typedef struct {
+  const char *name;
+  const char *value;
+} rpg_setting_t;
+extern const rpg_setting_t rpg_settings[];
+extern const int rpg_nsettings;
+
 typedef struct {
   const rpg_table_t *tables;
   int ntables;

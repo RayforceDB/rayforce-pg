@@ -385,6 +385,12 @@ int main(void) {
   bad("UPDATE trades SET day = qty", "0A000", "this conversion");
   bad("UPDATE trades SET qty = 1 FROM dup", "0A000", "UPDATE ... FROM");
   bad("DELETE FROM trades USING dup", "0A000", "DELETE ... USING");
+  ok("SELECT current_setting('server_version_num')::int/100 as version",
+     "(select {from: (table [_] (list [0])) _c0: (+ (div 170000 100) (as 'I64 (and (!= "
+     "(% 170000 100) 0) (!= (< 170000 0) (< 100 0)))))})",
+     "version");
+  bad("SELECT current_setting('nope')", "42704", "unrecognized configuration");
+  bad("SHOW nope", "42704", "unrecognized configuration");
   bad("BEGIN", "0A000", "a transaction is not supported");
   bad("COMMIT", "0A000", "a transaction is not supported");
   bad("ROLLBACK TO a", "0A000", "a transaction is not supported");

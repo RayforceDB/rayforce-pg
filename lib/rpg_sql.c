@@ -405,6 +405,28 @@ const rpg_pg_type_t rpg_pg_types[] = {
 };
 const int rpg_npg_types = sizeof rpg_pg_types / sizeof *rpg_pg_types;
 
+const rpg_setting_t rpg_settings[] = {
+    {"server_version", "17.0"},
+    {"server_version_num", "170000"},
+    {"server_encoding", "UTF8"},
+    {"client_encoding", "UTF8"},
+    {"DateStyle", "ISO, MDY"},
+    {"integer_datetimes", "on"},
+    {"standard_conforming_strings", "on"},
+    {"search_path", "\"$user\", public"},
+    {"max_identifier_length", "63"},
+    {"max_index_keys", "32"},
+};
+const int rpg_nsettings = sizeof rpg_settings / sizeof *rpg_settings;
+
+/* The value of a setting, whatever the case of its name; NULL: none. */
+static const char *setting(const char *name) {
+  for (int i = 0; i < rpg_nsettings; i++)
+    if (strcasecmp(rpg_settings[i].name, name) == 0)
+      return rpg_settings[i].value;
+  return NULL;
+}
+
 /* The operator's name: a plain one, or one written OPERATOR(pg_catalog.x). */
 static const char *op_name(const PgQuery__AExpr *e) {
   if (e->n_name == 2 && string_of(e->name[0]) != NULL &&
@@ -558,6 +580,7 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
                         strcmp(fn, "substring") == 0))
       return fn[0] == 'r' ? RAY_F64 : RAY_STR;
     if (agg == NULL && (strcmp(fn, "format_type") == 0 || strcmp(fn, "replace") == 0 ||
+                        strcmp(fn, "current_setting") == 0 ||
                         strcmp(fn, "array_to_string") == 0))
       return RAY_STR;
     if (agg == NULL && strcmp(fn, "array_length") == 0)
@@ -939,6 +962,14 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
     tr_param(t, n->param_ref, to);
     return;
   }
+  if (n->node_case == PG_QUERY__NODE__NODE_FUNC_CALL &&
+      strcmp(func_name(n->func_call), "current_setting") == 0 &&
+      n->func_call->n_args == 1 && is_string_const(n->func_call->args[0]) &&
+      setting(n->func_call->args[0]->a_const->sval->sval) != NULL) {
+    /* a setting is a constant, read as a literal of its text would be */
+    tr_literal(t, setting(n->func_call->args[0]->a_const->sval->sval), to);
+    return;
+  }
   if (n->node_case == PG_QUERY__NODE__NODE_A_CONST && n->a_const->isnull) {
     tr_null(t, to);
     return;
@@ -1015,6 +1046,16 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
       f->agg_distinct || f->agg_star || f->func_variadic)
     goto refused;
 
+  if (strcmp(name, "current_setting") == 0 && f->n_args == 1 &&
+      is_string_const(f->args[0])) {
+    const char *value = setting(f->args[0]->a_const->sval->sval);
+    if (value == NULL)
+      fail(t, "42704", "unrecognized configuration parameter \"%s\"",
+           f->args[0]->a_const->sval->sval);
+    else
+      emit_string(t, value);
+    return;
+  }
   if (strcmp(name, "replace") == 0 && f->n_args == 3) {
     emit(t, "(as 'STR (replace"); /* of constants it is a symbol */
     for (int k = 0; k < 3; k++) {
@@ -2892,6 +2933,27 @@ static bool translate(const char *sql, const rpg_schema_t *schema,
       emit(&t, "0");
       if (!all && !push(&out->names, &out->ncols, strdup(name)))
         fail(&t, RPG_OOM, "out of memory");
+      break;
+    }
+    case PG_QUERY__NODE__NODE_VARIABLE_SHOW_STMT: {
+      const char *name = stmt->variable_show_stmt->name;
+      const char *value = setting(name);
+      int8_t *types = malloc(sizeof *types);
+      if (value == NULL) {
+        fail(&t, "42704", "unrecognized configuration parameter \"%s\"", name);
+      } else if (types == NULL || !push(&out->names, &out->ncols, strdup(name))) {
+        fail(&t, RPG_OOM, "out of memory");
+      } else {
+        emit(&t, "(table [_c0] (list (as 'STR [");
+        emit_string(&t, value);
+        emit(&t, "])))");
+        types[0] = RAY_STR;
+        out->types = types;
+        types = NULL;
+        out->kind = RPG_ROWS;
+        strcpy(out->tag, "SHOW");
+      }
+      free(types);
       break;
     }
     case PG_QUERY__NODE__NODE_TRANSACTION_STMT:
