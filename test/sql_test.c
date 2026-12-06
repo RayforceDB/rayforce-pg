@@ -352,6 +352,8 @@ int main(void) {
   does("DELETE FROM trades",
        "((fn [n] (do (set Trades (take Trades 0)) n)) (count Trades))", "DELETE");
 
+  does("DEALLOCATE ALL", "0", "DEALLOCATE ALL");
+  does("DEALLOCATE s1", "0", "DEALLOCATE");
   bad("CREATE TABLE \"Trades\" (a int)", "42P07", "already exists");
   bad("CREATE TABLE t2 (a int PRIMARY KEY)", "0A000", "constraint or default");
   bad("CREATE TABLE t2 (a int DEFAULT 1)", "0A000", "constraint or default");

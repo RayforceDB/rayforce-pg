@@ -58,6 +58,8 @@ typedef enum {
   RPG_ROWS,  /* rayfall evaluates to the result table */
   RPG_COUNT, /* to the number of rows changed, which follows the tag */
   RPG_DONE,  /* to nothing of interest: the tag is complete */
+  RPG_DEALLOCATE, /* nothing to evaluate: the host forgets the prepared
+                     statement names[0] names, or all of them when ncols is 0 */
 } rpg_kind_t;
 
 typedef struct {

@@ -2333,6 +2333,16 @@ static bool translate(const char *sql, const rpg_schema_t *schema,
     case PG_QUERY__NODE__NODE_DELETE_STMT:
       tr_delete(&t, stmt->delete_stmt, out);
       break;
+    case PG_QUERY__NODE__NODE_DEALLOCATE_STMT: {
+      const char *name = stmt->deallocate_stmt->name;
+      bool all = stmt->deallocate_stmt->isall || name == NULL || *name == '\0';
+      strcpy(out->tag, all ? "DEALLOCATE ALL" : "DEALLOCATE");
+      out->kind = RPG_DEALLOCATE;
+      emit(&t, "0");
+      if (!all && !push(&out->names, &out->ncols, strdup(name)))
+        fail(&t, RPG_OOM, "out of memory");
+      break;
+    }
     default:
       unsupported(&t, node_name(stmt));
     }
