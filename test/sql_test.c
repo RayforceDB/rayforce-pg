@@ -383,7 +383,9 @@ int main(void) {
   bad("UPDATE trades SET day = qty", "0A000", "this conversion");
   bad("UPDATE trades SET qty = 1 FROM dup", "0A000", "UPDATE ... FROM");
   bad("DELETE FROM trades USING dup", "0A000", "DELETE ... USING");
-  bad("BEGIN", "0A000", "TransactionStmt");
+  bad("BEGIN", "0A000", "a transaction is not supported");
+  bad("COMMIT", "0A000", "a transaction is not supported");
+  bad("ROLLBACK TO a", "0A000", "a transaction is not supported");
 
   rpg_sql_t r;
   if (!rpg_sql_translate(" ; ", &schema, &r) || r.rayfall != NULL || r.next != 0)

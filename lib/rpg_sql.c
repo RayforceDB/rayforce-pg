@@ -2365,6 +2365,9 @@ static bool translate(const char *sql, const rpg_schema_t *schema,
         fail(&t, RPG_OOM, "out of memory");
       break;
     }
+    case PG_QUERY__NODE__NODE_TRANSACTION_STMT:
+      unsupported(&t, "a transaction");
+      break;
     default:
       unsupported(&t, node_name(stmt));
     }

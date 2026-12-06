@@ -9,4 +9,4 @@ ERROR:  column "nope" does not exist
 ERROR:  relation "nope" does not exist
 ERROR:  FOR UPDATE is not supported
 ERROR:  syntax error at or near "SELEC"
-ERROR:  TransactionStmt is not supported
+ERROR:  a transaction is not supported
