@@ -1,6 +1,7 @@
 # rayforce-pg
 #
 #   make deps    fetch and build the pinned dependencies
+#   make rayforce-pg   build the service into build/
 #   make test    build and run the tests
 #   make clean   remove build output (keeps deps/)
 #   make distclean
@@ -45,6 +46,15 @@ $(PGQ_LIB):
 	git clone -q --depth 1 --branch $(PG_QUERY_REF) $(PG_QUERY_GITHUB) $(PG_QUERY)
 	$(MAKE) -C $(PG_QUERY) build
 
+LIB_SRCS = lib/rpg_wire.c lib/rpg_types.c lib/rpg_sql.c
+LIB_HDRS = lib/rpg_wire.h lib/rpg_types.h lib/rpg_sql.h
+
+rayforce-pg: build/rayforce-pg
+
+build/rayforce-pg: server/main.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
+	@mkdir -p build
+	$(CC) $(FLAGS) -o $@ server/main.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+
 build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
@@ -73,4 +83,4 @@ clean:
 distclean: clean
 	rm -rf deps
 
-.PHONY: deps test clean distclean
+.PHONY: deps rayforce-pg test clean distclean
