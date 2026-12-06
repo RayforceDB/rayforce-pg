@@ -21,7 +21,7 @@ PGQ_LIB  := $(PG_QUERY)/libpg_query.a
 
 CC     ?= cc
 CFLAGS ?= -O2
-FLAGS   = $(CFLAGS) -std=c17 -Wall -Wextra -Werror -I$(CORE)/include -I$(PG_QUERY)
+FLAGS   = $(CFLAGS) -std=c17 -Wall -Wextra -Werror -Ilib -I$(CORE)/include -I$(PG_QUERY)
 LIBS    = -lm
 ifeq ($(UNAME_S),Linux)
   LIBS += -lpthread
@@ -49,8 +49,13 @@ build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
-test: build/smoke
+build/wire_test: test/wire_test.c lib/rpg_wire.c lib/rpg_wire.h
+	@mkdir -p build
+	$(CC) $(FLAGS) -o $@ test/wire_test.c lib/rpg_wire.c
+
+test: build/smoke build/wire_test
 	./build/smoke
+	./build/wire_test
 
 clean:
 	rm -rf build
