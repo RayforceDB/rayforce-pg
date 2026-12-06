@@ -97,6 +97,11 @@ typedef struct {
   outs_t outs;
 } cte_t;
 
+enum {
+  MAX_DEPTH = 400, /* of an expression inside another */
+  MAX_RUN = 3000,  /* tokens of a statement between two commas */
+};
+
 typedef struct {
   const rpg_schema_t *schema;
   const rpg_table_t *table; /* the table INSERT, UPDATE or DELETE changes */
@@ -106,6 +111,7 @@ typedef struct {
   int nctes;
   int ids; /* source and join ids given so far */
   int ntables; /* tables of the schema the statement has named so far */
+  int depth;   /* expressions being read, one inside another */
   bool describe; /* parameters are allowed, and stand for no value */
   group_t *grp;
   rpg_buf_t out;
@@ -1423,9 +1429,23 @@ static void tr_agg(tr_t *t, const PgQuery__FuncCall *f, const char *name) {
   emit(t, key);
 }
 
+static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint);
+
+/* An expression is followed down on the stack, so only so far. */
 static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   if (t->failed)
     return;
+  if (t->depth >= MAX_DEPTH) {
+    fail(t, "54001", "an expression nested more than %d deep is not supported",
+         MAX_DEPTH);
+    return;
+  }
+  t->depth++;
+  tr_expr_at(t, n, hint);
+  t->depth--;
+}
+
+static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
 
   if (t->grp != NULL) {
     /* A GROUP BY expression is a key of the inner select. */
@@ -2929,11 +2949,41 @@ static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
   stmt->kind = RPG_COUNT;
 }
 
+/* Whether `sql` has a run of more than MAX_RUN tokens with no comma or
+ * semicolon in it. An expression is no deeper than it has tokens, and the
+ * parser, which follows one down on the stack as this translator does,
+ * has no limit of its own. */
+static bool too_long_a_run(const char *sql) {
+  PgQueryScanResult scanned = pg_query_scan(sql);
+  PgQuery__ScanResult *scan =
+      scanned.error == NULL
+          ? pg_query__scan_result__unpack(NULL, scanned.pbuf.len,
+                                          (const uint8_t *)scanned.pbuf.data)
+          : NULL;
+  size_t run = 0;
+  bool too = false;
+  for (size_t i = 0; scan != NULL && i < scan->n_tokens && !too; i++) {
+    int k = scan->tokens[i]->token;
+    run = k == PG_QUERY__TOKEN__ASCII_44 || k == PG_QUERY__TOKEN__ASCII_59 ? 0
+                                                                           : run + 1;
+    too = run > MAX_RUN;
+  }
+  if (scan != NULL)
+    pg_query__scan_result__free_unpacked(scan, NULL);
+  pg_query_free_scan_result(scanned);
+  return too;
+}
+
 static bool translate(const char *sql, const rpg_schema_t *schema,
                       rpg_sql_t *out, bool describe) {
   memset(out, 0, sizeof *out);
   tr_t t = {.schema = schema, .res = out, .describe = describe};
 
+  if (too_long_a_run(sql)) {
+    fail(&t, "54001", "an expression of more than %d tokens is not supported",
+         MAX_RUN);
+    return false;
+  }
   PgQueryProtobufParseResult parsed = pg_query_parse_protobuf(sql);
   PgQuery__ParseResult *tree = NULL;
   if (parsed.error != NULL) {

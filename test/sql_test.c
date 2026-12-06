@@ -75,6 +75,23 @@ static void ok(const char *sql, const char *rayfall, const char *names) {
   rpg_sql_free(&r);
 }
 
+/* SELECT 1+1+...+1 of n additions translates, or fails with `sqlstate`. */
+static void chain(int n, const char *sqlstate) {
+  char *sql = malloc(16 + (size_t)n * 2);
+  rpg_sql_t r;
+  char *p = sql + snprintf(sql, 16, "SELECT 1");
+  for (int i = 0; i < n; i++, p += 2)
+    memcpy(p, "+1", 3);
+  bool ok = rpg_sql_translate(sql, &schema, &r);
+  if (ok != (sqlstate == NULL) || (!ok && strcmp(r.sqlstate, sqlstate) != 0)) {
+    fprintf(stderr, "sql: a chain of %d additions: got %s, want %s\n", n,
+            ok ? "a translation" : r.sqlstate, sqlstate ? sqlstate : "a translation");
+    failures++;
+  }
+  rpg_sql_free(&r);
+  free(sql);
+}
+
 /* `sql` is a statement that changes something: it translates to `rayfall`
  * with command tag `tag`. */
 static void does(const char *sql, const char *rayfall, const char *tag) {
@@ -403,6 +420,11 @@ int main(void) {
   bad("SELECT sym FROM trades WHERE px > '-Infinity'", "0A000", "NaN or Infinity");
   bad("SELECT sym FROM trades WHERE px = '0x10'", "22P02", "double precision");
   bad("SELECT sym FROM trades WHERE qty = 'nan'", "22P02", "integer");
+  /* An expression is read only so deep: past that it is refused, where it
+   * used to overflow the stack. */
+  chain(300, NULL);
+  chain(1000, "54001");
+  chain(100000, "54001");
   bad("BEGIN", "0A000", "a transaction is not supported");
   bad("COMMIT", "0A000", "a transaction is not supported");
   bad("ROLLBACK TO a", "0A000", "a transaction is not supported");
