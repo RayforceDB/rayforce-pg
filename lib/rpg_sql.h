@@ -34,6 +34,7 @@
 #define RAYFORCE_PG_SQL_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* The tables a statement may name, as the host knows them. */
@@ -53,22 +54,29 @@ typedef struct {
   int ntables;
 } rpg_schema_t;
 
-typedef struct {
-  char *rayfall;   /* evaluates to the statement's result table */
-  const char *tag; /* command tag: "SELECT" */
-  char **names;    /* the result's column names, in order */
-  int ncols;
-} rpg_stmt_t;
+typedef enum {
+  RPG_ROWS,  /* rayfall evaluates to the result table */
+  RPG_COUNT, /* to the number of rows changed, which follows the tag */
+  RPG_DONE,  /* to nothing of interest: the tag is complete */
+} rpg_kind_t;
 
 typedef struct {
-  rpg_stmt_t *stmts; /* one per statement of the text; none for empty text */
-  int nstmts;
+  char *rayfall; /* NULL when the text holds no statement */
+  rpg_kind_t kind;
+  char tag[32]; /* command tag: "SELECT", "UPDATE", "INSERT 0 2" */
+  bool ddl;     /* the statement changes the schema */
+  char **names; /* RPG_ROWS: the result's column names, in order */
+  int ncols;
+  size_t next;      /* offset of the text after this statement, 0 at the end */
   char sqlstate[6]; /* set, with error, when the translation failed */
   char *error;
 } rpg_sql_t;
 
-/* Translate `sql`. true: out->stmts holds the statements. false: out->error
- * and out->sqlstate say why. Free `out` with rpg_sql_free either way.
+/* Translate the first statement of `sql`; a caller runs it and goes on from
+ * out->next, with the schema read again after a statement that changed it.
+ * true: `out` holds the statement. false: out->error and out->sqlstate say
+ * why; a syntax error anywhere in the text fails the first statement. Free
+ * `out` with rpg_sql_free either way.
  *
  * A name PostgreSQL folded to lower case (written without quotes) matches a
  * table or column of any case when exactly one does. */

@@ -48,6 +48,8 @@
 #define RPG_OOM "53200"
 #define RPG_BAD_TEXT "22P02"
 #define RPG_GROUPING "42803"
+#define RPG_DUP_TABLE "42P07"
+#define RPG_DUP_COLUMN "42701"
 #define RPG_BAD_DATETIME "22007"
 
 /* One statement being translated. The first failure is kept; every later
@@ -326,24 +328,14 @@ static int8_t type_named(const PgQuery__TypeName *tn) {
 }
 
 static const char *type_symbol(int8_t type) {
-  switch (type) {
-  case RAY_I16:
-    return "'I16";
-  case RAY_I32:
-    return "'I32";
-  case RAY_I64:
-    return "'I64";
-  case RAY_F32:
-    return "'F32";
-  case RAY_F64:
-    return "'F64";
-  case RAY_STR:
-    return "'STR";
-  case RAY_DATE:
-    return "'DATE";
-  default:
-    return NULL;
-  }
+  static const char *const symbols[] = {
+      [RAY_BOOL] = "'B8",        [RAY_U8] = "'U8",   [RAY_I16] = "'I16",
+      [RAY_I32] = "'I32",        [RAY_I64] = "'I64", [RAY_F32] = "'F32",
+      [RAY_F64] = "'F64",        [RAY_DATE] = "'DATE", [RAY_TIME] = "'TIME",
+      [RAY_TIMESTAMP] = "'TIMESTAMP", [RAY_GUID] = "'GUID", [RAY_SYM] = "'SYM",
+      [RAY_STR] = "'STR",        [RAY_TIMESPAN] = "'TIMESPAN",
+  };
+  return type >= 0 && type <= RAY_TIMESPAN ? symbols[type] : NULL;
 }
 
 static bool is_text(int8_t type) { return type == RAY_STR || type == RAY_SYM; }
@@ -741,41 +733,49 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   free(x);
 }
 
-/* CAST and ::. A string literal is read in the target type's input syntax. */
-static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
-  int8_t to = type_named(c->type_name);
-  int8_t from = type_of(t, c->arg);
+/* The expression as a value of type `to`: what CAST does, and what storing
+ * into a column does. A string literal is read in that type's input syntax. */
+static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
+  int8_t from = type_of(t, n);
   const char *sym = type_symbol(to);
-  if (to == 0) {
-    unsupported(t, "this type");
+  if (is_string_const(n)) {
+    tr_literal(t, n->a_const->sval->sval, to);
     return;
   }
-  if (is_string_const(c->arg)) {
-    tr_literal(t, c->arg->a_const->sval->sval, to);
+  if (n->node_case == PG_QUERY__NODE__NODE_A_CONST && n->a_const->isnull) {
+    tr_null(t, to);
     return;
   }
   if (from == to || (is_text(from) && is_text(to))) {
-    tr_expr(t, c->arg, to);
+    tr_expr(t, n, to);
     return;
   }
   bool plain = (is_int(from) && (is_int(to) || is_float(to))) ||
                (is_float(from) && is_float(to)) ||
                ((is_int(from) || from == RAY_BOOL) && to == RAY_STR) ||
                (from == RAY_TIMESTAMP && to == RAY_DATE);
-  if (sym != NULL && plain) {
+  if (plain) {
     EMIT(t, "(as ", sym, " ");
-    tr_expr(t, c->arg, 0);
+    tr_expr(t, n, 0);
     emit(t, ")");
-  } else if (sym != NULL && is_float(from) && is_int(to)) {
+  } else if (is_float(from) && is_int(to)) {
     /* PostgreSQL rounds a fraction of one half to the even neighbour. */
-    char *x = capture(t, c->arg, 0);
+    char *x = capture(t, n, 0);
     if (x != NULL)
       EMIT(t, "(as ", sym, " (if (== (- ", x, " (floor ", x,
            ")) 0.5) (* 2 (round (/ ", x, " 2))) (round ", x, ")))");
     free(x);
   } else {
-    unsupported(t, "this cast");
+    unsupported(t, "this conversion");
   }
+}
+
+static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
+  int8_t to = type_named(c->type_name);
+  if (to == 0)
+    unsupported(t, "this type");
+  else
+    tr_convert(t, c->arg, to);
 }
 
 /* A call of a function that is no aggregate. */
@@ -1354,6 +1354,19 @@ static bool limit_of(tr_t *t, const PgQuery__Node *n, const char *what,
   return true;
 }
 
+/* Make the table a statement names the one its expressions read. */
+static bool use_table(tr_t *t, const PgQuery__RangeVar *rv) {
+  int i = find_name(rv->relname, t->schema->tables, t->schema->ntables,
+                    sizeof(rpg_table_t));
+  if (i == -1)
+    return fail(t, RPG_NO_TABLE, "relation \"%s\" does not exist", rv->relname);
+  if (i == -2)
+    return fail(t, RPG_AMBIGUOUS, "relation \"%s\" is ambiguous", rv->relname);
+  t->table = &t->schema->tables[i];
+  t->alias = rv->alias ? rv->alias->aliasname : NULL;
+  return true;
+}
+
 /* The expression a GROUP BY item stands for: itself, or the output it names
  * by position or, when no column has the name, by alias. */
 static const PgQuery__Node *group_item(tr_t *t, const PgQuery__SelectStmt *s,
@@ -1378,7 +1391,7 @@ static const PgQuery__Node *group_item(tr_t *t, const PgQuery__SelectStmt *s,
   return out < 0 ? n : s->target_list[out]->res_target->val;
 }
 
-static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_stmt_t *stmt) {
+static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
   bool distinct = s->n_distinct_clause > 0;
   const char *refused =
       distinct && s->distinct_clause[0]->node_case != PG_QUERY__NODE__NODE__NOT_SET
@@ -1402,17 +1415,8 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_stmt_t *stmt) {
     return;
   }
 
-  const PgQuery__RangeVar *from = s->from_clause[0]->range_var;
-  int ti = find_name(from->relname, t->schema->tables, t->schema->ntables,
-                     sizeof(rpg_table_t));
-  if (ti == -1)
-    fail(t, RPG_NO_TABLE, "relation \"%s\" does not exist", from->relname);
-  else if (ti == -2)
-    fail(t, RPG_AMBIGUOUS, "relation \"%s\" is ambiguous", from->relname);
-  if (t->failed)
+  if (!use_table(t, s->from_clause[0]->range_var))
     return;
-  t->table = &t->schema->tables[ti];
-  t->alias = from->alias ? from->alias->aliasname : NULL;
 
   bool grouped = s->n_group_clause > 0 || s->having_clause != NULL;
   for (size_t i = 0; i < s->n_target_list && !grouped; i++)
@@ -1510,9 +1514,301 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_stmt_t *stmt) {
   free_strings(grp.keys, grp.nkeys);
   free_strings(grp.aggs, grp.naggs);
   free_strings(outs.exprs, outs.nexprs);
-  stmt->tag = "SELECT";
+  strcpy(stmt->tag, "SELECT");
+  stmt->kind = RPG_ROWS;
   stmt->names = outs.names;
   stmt->ncols = outs.n;
+}
+
+/* A name rayforce can bind: a table or a column to create. */
+static bool plain_name(tr_t *t, const char *s) {
+  if ((isalpha((unsigned char)*s) || *s == '_') &&
+      s[strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                  "0123456789_")] == '\0')
+    return true;
+  return fail(t, RPG_UNSUPPORTED, "the name \"%s\" is not supported", s);
+}
+
+static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
+  const char *name = c->relation->relname;
+  const char *refused =
+      c->n_inh_relations                       ? "INHERITS"
+      : c->partspec || c->partbound            ? "a partitioned table"
+      : c->of_typename                         ? "a typed table"
+      : c->n_constraints                       ? "a table constraint"
+      : c->n_options                           ? "WITH options"
+      : c->relation->relpersistence[0] != 'p'  ? "a temporary or unlogged table"
+      : c->n_table_elts == 0                   ? "a table with no columns"
+                                               : NULL;
+  if (refused != NULL) {
+    unsupported(t, refused);
+    return;
+  }
+  strcpy(stmt->tag, "CREATE TABLE");
+  stmt->kind = RPG_DONE;
+  stmt->ddl = true;
+  for (int i = 0; i < t->schema->ntables; i++) {
+    if (strcmp(t->schema->tables[i].name, name) != 0)
+      continue;
+    if (c->if_not_exists)
+      emit(t, "0");
+    else
+      fail(t, RPG_DUP_TABLE, "relation \"%s\" already exists", name);
+    return;
+  }
+  if (!plain_name(t, name))
+    return;
+
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  for (size_t i = 0; i < c->n_table_elts && !t->failed; i++) {
+    const PgQuery__ColumnDef *d =
+        c->table_elts[i]->node_case == PG_QUERY__NODE__NODE_COLUMN_DEF
+            ? c->table_elts[i]->column_def
+            : NULL;
+    int8_t type = d ? type_named(d->type_name) : 0;
+    if (d == NULL)
+      unsupported(t, "a table constraint");
+    else if (d->n_constraints || d->raw_default || d->identity[0] ||
+             d->generated[0] || d->coll_clause)
+      fail(t, RPG_UNSUPPORTED,
+           "a constraint or default on column \"%s\" is not supported",
+           d->colname);
+    else if (type == 0)
+      fail(t, RPG_UNSUPPORTED, "the type of column \"%s\" is not supported",
+           d->colname);
+    else if (plain_name(t, d->colname))
+      EMIT(t, " (as ", type_symbol(type), " [])");
+  }
+  rpg_buf_t cols = swap_out(t, saved);
+
+  EMIT(t, "(do (set ", name, " (table [");
+  for (size_t i = 0; i < c->n_table_elts && !t->failed; i++)
+    EMIT(t, i ? " " : "", c->table_elts[i]->column_def->colname);
+  emit(t, "] (list");
+  emit_buf(t, &cols);
+  emit(t, "))) 0)");
+}
+
+static void tr_drop(tr_t *t, const PgQuery__DropStmt *d, rpg_sql_t *stmt) {
+  if (d->remove_type != PG_QUERY__OBJECT_TYPE__OBJECT_TABLE) {
+    unsupported(t, "DROP of anything but a table");
+    return;
+  }
+  strcpy(stmt->tag, "DROP TABLE");
+  stmt->kind = RPG_DONE;
+  stmt->ddl = true;
+  emit(t, "(do");
+  for (size_t i = 0; i < d->n_objects && !t->failed; i++) {
+    const PgQuery__List *q = d->objects[i]->list;
+    const char *name = string_of(q->items[q->n_items - 1]);
+    int ti = find_name(name, t->schema->tables, t->schema->ntables,
+                       sizeof(rpg_table_t));
+    if (ti >= 0)
+      EMIT(t, " (del ", t->schema->tables[ti].name, ")");
+    else if (ti == -2)
+      fail(t, RPG_AMBIGUOUS, "table \"%s\" is ambiguous", name);
+    else if (!d->missing_ok)
+      fail(t, RPG_NO_TABLE, "table \"%s\" does not exist", name);
+  }
+  emit(t, " 0)");
+}
+
+/* A column of nulls, n long, for the columns an INSERT does not name. */
+static void emit_nulls(tr_t *t, const rpg_column_t *col, size_t n) {
+  if (col->type == RAY_BOOL || col->type == RAY_U8 || col->type == RAY_GUID) {
+    fail(t, RPG_UNSUPPORTED, "column \"%s\" cannot hold a NULL", col->name);
+    return;
+  }
+  EMIT(t, " (as ", type_symbol(col->type), " [");
+  for (size_t i = 0; i < n; i++)
+    emit(t, is_text(col->type) ? (i ? " \"\"" : "\"\"") : (i ? " 0Nl" : "0Nl"));
+  emit(t, "])");
+}
+
+static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) {
+  const PgQuery__SelectStmt *sel =
+      ins->select_stmt && ins->select_stmt->node_case == PG_QUERY__NODE__NODE_SELECT_STMT
+          ? ins->select_stmt->select_stmt
+          : NULL;
+  const char *refused = ins->on_conflict_clause    ? "ON CONFLICT"
+                        : ins->n_returning_list    ? "RETURNING"
+                        : ins->with_clause         ? "WITH"
+                        : !sel                     ? "INSERT of default values"
+                        : sel->n_values_lists == 0 ? "INSERT ... SELECT"
+                                                   : NULL;
+  if (refused != NULL) {
+    unsupported(t, refused);
+    return;
+  }
+  if (!use_table(t, ins->relation))
+    return;
+  const rpg_table_t *tb = t->table;
+
+  /* source[c]: which value of a row goes to column c, -1 for none. */
+  int *source = malloc(((size_t)tb->ncols + 1) * sizeof *source);
+  if (source == NULL) {
+    fail(t, RPG_OOM, "out of memory");
+    return;
+  }
+  size_t width = ins->n_cols;
+  for (int c = 0; c < tb->ncols; c++)
+    source[c] = ins->n_cols ? -1 : c;
+  for (size_t i = 0; i < ins->n_cols && !t->failed; i++) {
+    const char *name = ins->cols[i]->res_target->name;
+    int c = find_name(name, tb->cols, tb->ncols, sizeof(rpg_column_t));
+    if (c == -1)
+      fail(t, RPG_NO_COLUMN, "column \"%s\" does not exist", name);
+    else if (c == -2)
+      fail(t, RPG_AMBIGUOUS, "column \"%s\" is ambiguous", name);
+    else if (source[c] >= 0)
+      fail(t, RPG_DUP_COLUMN, "column \"%s\" specified more than once", name);
+    else
+      source[c] = (int)i;
+  }
+
+  size_t nrows = sel->n_values_lists;
+  for (size_t r = 0; r < nrows && !t->failed; r++) {
+    const PgQuery__List *row = sel->values_lists[r]->list;
+    if (ins->n_cols == 0 && r == 0)
+      width = row->n_items;
+    if (row->n_items != width || width > (size_t)tb->ncols)
+      fail(t, RPG_SYNTAX, row->n_items > width || width > (size_t)tb->ncols
+                              ? "INSERT has more expressions than target columns"
+                              : "INSERT has more target columns than expressions");
+    for (size_t i = 0; i < row->n_items && !t->failed; i++) {
+      const PgQuery__Node *v = row->items[i];
+      if (v->node_case != PG_QUERY__NODE__NODE_A_CONST &&
+          !(v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST &&
+            is_string_const(v->type_cast->arg)))
+        unsupported(t, "INSERT of a value that is not a constant");
+    }
+  }
+
+  EMIT(t, "(do (insert '", tb->name, " (list");
+  for (int c = 0; c < tb->ncols && !t->failed; c++) {
+    const rpg_column_t *col = &tb->cols[c];
+    if (source[c] < 0 || (size_t)source[c] >= width) {
+      emit_nulls(t, col, nrows);
+      continue;
+    }
+    EMIT(t, " (as ", type_symbol(col->type), " [");
+    for (size_t r = 0; r < nrows && !t->failed; r++) {
+      const PgQuery__Node *v = sel->values_lists[r]->list->items[source[c]];
+      bool null = v->node_case == PG_QUERY__NODE__NODE_A_CONST && v->a_const->isnull;
+      emit(t, r ? " " : "");
+      if (null && !is_text(col->type) &&
+          (col->type == RAY_BOOL || col->type == RAY_U8 || col->type == RAY_GUID))
+        fail(t, RPG_UNSUPPORTED, "column \"%s\" cannot hold a NULL", col->name);
+      else if (null)
+        emit(t, is_text(col->type) ? "\"\"" : "0Nl");
+      else if (v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
+        tr_literal(t, v->type_cast->arg->a_const->sval->sval, col->type);
+      else
+        tr_expr(t, v, col->type);
+    }
+    emit(t, "])");
+  }
+  emit(t, ")) 0)");
+  free(source);
+  snprintf(stmt->tag, sizeof stmt->tag, "INSERT 0 %zu", nrows);
+  stmt->kind = RPG_DONE;
+}
+
+/* UPDATE and DELETE answer how many rows they changed: counted first, by
+ * the same WHERE. `change` is the statement, `where` its WHERE clause as
+ * written into it, or empty. */
+static void emit_counted(tr_t *t, rpg_buf_t *change, rpg_buf_t *where) {
+  emit(t, "((fn [n] (do ");
+  emit_buf(t, change);
+  emit(t, " n)) (count ");
+  if (where->len > 0) {
+    EMIT(t, "(select {from: ", t->table->name);
+    emit_buf(t, where);
+    emit(t, "})))");
+  } else {
+    EMIT(t, t->table->name, "))");
+  }
+  rpg_buf_free(where);
+}
+
+static void tr_where(tr_t *t, const PgQuery__Node *where, rpg_buf_t *out) {
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  if (where != NULL) {
+    emit(t, " where: ");
+    tr_expr(t, where, RAY_BOOL);
+  }
+  *out = swap_out(t, saved);
+}
+
+static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
+  const char *refused = u->n_from_clause      ? "UPDATE ... FROM"
+                        : u->n_returning_list ? "RETURNING"
+                        : u->with_clause      ? "WITH"
+                                              : NULL;
+  if (refused != NULL) {
+    unsupported(t, refused);
+    return;
+  }
+  if (!use_table(t, u->relation))
+    return;
+
+  rpg_buf_t where, change;
+  tr_where(t, u->where_clause, &where);
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  emit(t, "(update {");
+  for (size_t i = 0; i < u->n_target_list && !t->failed; i++) {
+    const PgQuery__ResTarget *r = u->target_list[i]->res_target;
+    int c = find_name(r->name, t->table->cols, t->table->ncols, sizeof(rpg_column_t));
+    if (r->n_indirection > 0)
+      unsupported(t, "assignment to a part of a column");
+    else if (c == -1)
+      fail(t, RPG_NO_COLUMN, "column \"%s\" does not exist", r->name);
+    else if (c == -2)
+      fail(t, RPG_AMBIGUOUS, "column \"%s\" is ambiguous", r->name);
+    else if (r->val->node_case == PG_QUERY__NODE__NODE_SET_TO_DEFAULT)
+      unsupported(t, "DEFAULT");
+    else {
+      EMIT(t, t->table->cols[c].name, ": ");
+      tr_convert(t, r->val, t->table->cols[c].type);
+      emit(t, " ");
+    }
+  }
+  EMIT(t, "from: '", t->table->name);
+  rpg_put_bytes(&t->out, where.data, where.len);
+  emit(t, "})");
+  change = swap_out(t, saved);
+  emit_counted(t, &change, &where);
+  strcpy(stmt->tag, "UPDATE");
+  stmt->kind = RPG_COUNT;
+}
+
+static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
+  const char *refused = d->n_using_clause     ? "DELETE ... USING"
+                        : d->n_returning_list ? "RETURNING"
+                        : d->with_clause      ? "WITH"
+                                              : NULL;
+  if (refused != NULL) {
+    unsupported(t, refused);
+    return;
+  }
+  if (!use_table(t, d->relation))
+    return;
+
+  rpg_buf_t where, change;
+  tr_where(t, d->where_clause, &where);
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  if (where.len > 0) {
+    EMIT(t, "(delete {from: '", t->table->name);
+    rpg_put_bytes(&t->out, where.data, where.len);
+    emit(t, "})");
+  } else {
+    /* rayforce's delete wants a where: an emptied copy does the same. */
+    EMIT(t, "(set ", t->table->name, " (take ", t->table->name, " 0))");
+  }
+  change = swap_out(t, saved);
+  emit_counted(t, &change, &where);
+  strcpy(stmt->tag, "DELETE");
+  stmt->kind = RPG_COUNT;
 }
 
 bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
@@ -1532,24 +1828,38 @@ bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
   }
 
   if (tree != NULL && tree->n_stmts > 0) {
-    out->stmts = calloc(tree->n_stmts, sizeof *out->stmts);
-    if (out->stmts == NULL)
-      fail(&t, RPG_OOM, "out of memory");
-  }
-  for (size_t i = 0; tree != NULL && i < tree->n_stmts && !t.failed; i++) {
-    const PgQuery__Node *stmt = tree->stmts[i]->stmt;
-    rpg_stmt_t *res = &out->stmts[out->nstmts++];
-    if (stmt->node_case == PG_QUERY__NODE__NODE_SELECT_STMT)
-      tr_select(&t, stmt->select_stmt, res);
-    else
+    const PgQuery__Node *stmt = tree->stmts[0]->stmt;
+    switch (stmt->node_case) {
+    case PG_QUERY__NODE__NODE_SELECT_STMT:
+      tr_select(&t, stmt->select_stmt, out);
+      break;
+    case PG_QUERY__NODE__NODE_CREATE_STMT:
+      tr_create(&t, stmt->create_stmt, out);
+      break;
+    case PG_QUERY__NODE__NODE_DROP_STMT:
+      tr_drop(&t, stmt->drop_stmt, out);
+      break;
+    case PG_QUERY__NODE__NODE_INSERT_STMT:
+      tr_insert(&t, stmt->insert_stmt, out);
+      break;
+    case PG_QUERY__NODE__NODE_UPDATE_STMT:
+      tr_update(&t, stmt->update_stmt, out);
+      break;
+    case PG_QUERY__NODE__NODE_DELETE_STMT:
+      tr_delete(&t, stmt->delete_stmt, out);
+      break;
+    default:
       unsupported(&t, node_name(stmt));
+    }
     rpg_put_bytes(&t.out, "", 1);
     if (t.out.oom)
       fail(&t, RPG_OOM, "out of memory");
     if (!t.failed) {
-      res->rayfall = (char *)t.out.data;
+      out->rayfall = (char *)t.out.data;
       memset(&t.out, 0, sizeof t.out);
     }
+    if (tree->n_stmts > 1)
+      out->next = (size_t)tree->stmts[1]->stmt_location;
   }
 
   rpg_buf_free(&t.out);
@@ -1560,13 +1870,8 @@ bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
 }
 
 void rpg_sql_free(rpg_sql_t *out) {
-  for (int i = 0; i < out->nstmts; i++) {
-    for (int c = 0; c < out->stmts[i].ncols; c++)
-      free(out->stmts[i].names[c]);
-    free(out->stmts[i].names);
-    free(out->stmts[i].rayfall);
-  }
-  free(out->stmts);
+  free_strings(out->names, out->ncols);
+  free(out->rayfall);
   free(out->error);
   memset(out, 0, sizeof *out);
 }

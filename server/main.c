@@ -220,7 +220,7 @@ static void on_startup(client_t *c, const rpg_startup_t *s) {
 }
 
 /* One result table as RowDescription, DataRows and CommandComplete. */
-static void put_table(client_t *c, const rpg_stmt_t *stmt, ray_t *tbl) {
+static void put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
   int ncols = stmt->ncols;
   if (tbl->type != RAY_TABLE || ray_table_ncols(tbl) != ncols || ncols > INT16_MAX) {
     rpg_put_error(&c->out, "ERROR", "XX000", "the result is not the table expected");
@@ -259,34 +259,60 @@ static void put_table(client_t *c, const rpg_stmt_t *stmt, ray_t *tbl) {
   rpg_put_command_complete(&c->out, tag);
 }
 
-static void on_query(client_t *c, const char *sql) {
-  rpg_schema_t schema;
-  ray_t *err = schema_fetch(c->ipc, &schema);
-  if (err != NULL) {
-    put_ray_error(c, err);
-    rpg_put_ready(&c->out, 'I');
-    return;
+/* Evaluate one translated statement and answer it. false: it failed, and
+ * the client has been told. */
+static bool run(client_t *c, const rpg_sql_t *stmt) {
+  ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
+  ray_t *res = ray_ipc_send(c->ipc, src);
+  ray_release(src);
+  if (RAY_IS_ERR(res)) {
+    put_ray_error(c, res);
+    return false;
   }
-
-  rpg_sql_t tr;
-  bool ok = rpg_sql_translate(sql, &schema, &tr);
-  if (!ok)
-    rpg_put_error(&c->out, "ERROR", tr.sqlstate, tr.error);
-  else if (tr.nstmts == 0)
-    rpg_put_empty_query(&c->out);
-  for (int i = 0; ok && i < tr.nstmts; i++) {
-    const rpg_stmt_t *stmt = &tr.stmts[i];
-    ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
-    ray_t *res = ray_ipc_send(c->ipc, src);
-    ray_release(src);
-    if (RAY_IS_ERR(res)) {
-      put_ray_error(c, res);
-      break; /* the rest of the text is not run, as in PostgreSQL */
-    }
+  if (stmt->kind == RPG_ROWS) {
     put_table(c, stmt, res);
-    ray_release(res);
+  } else if (stmt->kind == RPG_COUNT) {
+    char tag[64];
+    snprintf(tag, sizeof tag, "%s %" PRId64, stmt->tag,
+             res->type == -RAY_I64 ? res->i64 : 0);
+    rpg_put_command_complete(&c->out, tag);
+  } else {
+    rpg_put_command_complete(&c->out, stmt->tag);
   }
-  rpg_sql_free(&tr);
+  ray_release(res);
+  return true;
+}
+
+/* Run the statements of one Query message in turn; the first failure ends
+ * it, as in PostgreSQL. */
+static void on_query(client_t *c, const char *sql) {
+  rpg_schema_t schema = {0};
+  bool stale = true, any = false;
+  for (;;) {
+    if (stale) {
+      schema_free(&schema);
+      ray_t *err = schema_fetch(c->ipc, &schema);
+      if (err != NULL) {
+        put_ray_error(c, err);
+        break;
+      }
+    }
+    rpg_sql_t stmt;
+    bool ok = rpg_sql_translate(sql, &schema, &stmt);
+    if (!ok)
+      rpg_put_error(&c->out, "ERROR", stmt.sqlstate, stmt.error);
+    else if (stmt.rayfall == NULL && !any)
+      rpg_put_empty_query(&c->out);
+    else if (stmt.rayfall != NULL)
+      ok = run(c, &stmt);
+    size_t next = stmt.next;
+    stale = stmt.ddl;
+    any = true;
+    rpg_sql_free(&stmt);
+    if (!ok || next == 0)
+      break;
+    sql += next;
+  }
   schema_free(&schema);
   rpg_put_ready(&c->out, 'I');
 }

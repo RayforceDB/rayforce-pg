@@ -45,23 +45,23 @@ static int failures;
 static void ok(const char *sql, const char *rayfall, const char *names) {
   rpg_sql_t r;
   char got[256] = "";
-  if (!rpg_sql_translate(sql, &schema, &r) || r.nstmts != 1) {
-    fprintf(stderr, "sql: %s: %s\n", sql, r.error ? r.error : "not one statement");
+  if (!rpg_sql_translate(sql, &schema, &r) || r.rayfall == NULL) {
+    fprintf(stderr, "sql: %s: %s\n", sql, r.error ? r.error : "no statement");
     failures++;
     rpg_sql_free(&r);
     return;
   }
-  for (int i = 0; i < r.stmts[0].ncols; i++) {
+  for (int i = 0; i < r.ncols; i++) {
     if (i)
       strcat(got, ",");
-    strcat(got, r.stmts[0].names[i]);
+    strcat(got, r.names[i]);
   }
-  ray_t *v = ray_eval_str(r.stmts[0].rayfall);
-  int ran = v && !RAY_IS_ERR(v) && ray_table_ncols(v) == r.stmts[0].ncols;
-  if (strcmp(r.stmts[0].rayfall, rayfall) != 0 || strcmp(got, names) != 0 ||
-      strcmp(r.stmts[0].tag, "SELECT") != 0 || !ran) {
+  ray_t *v = ray_eval_str(r.rayfall);
+  int ran = v && !RAY_IS_ERR(v) && ray_table_ncols(v) == r.ncols;
+  if (strcmp(r.rayfall, rayfall) != 0 || strcmp(got, names) != 0 ||
+      r.kind != RPG_ROWS || strcmp(r.tag, "SELECT") != 0 || !ran) {
     fprintf(stderr, "sql: %s\n  got  %s  [%s]%s\n  want %s  [%s]\n", sql,
-            r.stmts[0].rayfall, got, ran ? "" : "  (does not evaluate)",
+            r.rayfall, got, ran ? "" : "  (does not evaluate)",
             rayfall, names);
     failures++;
   }
@@ -69,6 +69,19 @@ static void ok(const char *sql, const char *rayfall, const char *names) {
     ray_error_free(v);
   else
     ray_release(v);
+  rpg_sql_free(&r);
+}
+
+/* `sql` is a statement that changes something: it translates to `rayfall`
+ * with command tag `tag`. */
+static void does(const char *sql, const char *rayfall, const char *tag) {
+  rpg_sql_t r;
+  if (!rpg_sql_translate(sql, &schema, &r) || r.kind == RPG_ROWS ||
+      strcmp(r.rayfall, rayfall) != 0 || strcmp(r.tag, tag) != 0) {
+    fprintf(stderr, "sql: %s\n  got  %s  [%s]\n  want %s  [%s]\n", sql,
+            r.error ? r.error : r.rayfall, r.tag, rayfall, tag);
+    failures++;
+  }
   rpg_sql_free(&r);
 }
 
@@ -226,7 +239,7 @@ int main(void) {
   bad("SELECT NULL FROM trades", "0A000", "NULL of no known type");
   bad("SELECT sym FROM trades WHERE sym LIKE sym", "0A000", "not a constant");
   bad("SELECT qty::numeric FROM trades", "0A000", "this type");
-  bad("SELECT day::text FROM trades", "0A000", "this cast");
+  bad("SELECT day::text FROM trades", "0A000", "this conversion");
   bad("SELECT sym || qty FROM trades", "0A000", "not text");
   bad("SELECT ok IS UNKNOWN FROM trades", "0A000", "IS UNKNOWN");
   bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
@@ -234,17 +247,64 @@ int main(void) {
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
   bad("SELECT * FROM trades, dup", "0A000", "more than one table");
   bad("SELECT * FROM trades JOIN dup ON true", "0A000", "JoinExpr");
-  bad("INSERT INTO trades VALUES (1)", "0A000", "InsertStmt");
+  does("CREATE TABLE t2 (a int, b text, c float8, d timestamp, e bool)",
+       "(do (set t2 (table [a b c d e] (list (as 'I32 []) (as 'STR []) (as 'F64 "
+       "[]) (as 'TIMESTAMP []) (as 'B8 [])))) 0)",
+       "CREATE TABLE");
+  does("CREATE TABLE IF NOT EXISTS \"Trades\" (a int)", "0", "CREATE TABLE");
+  does("DROP TABLE IF EXISTS trades, nope", "(do (del Trades) 0)", "DROP TABLE");
+  does("INSERT INTO dup VALUES (1, 2), (-3, NULL)",
+       "(do (insert 'dup (list (as 'I64 [1 -3]) (as 'I64 [2 0Nl]))) 0)",
+       "INSERT 0 2");
+  does("INSERT INTO trades (day, sym, ok) VALUES ('2026-07-10', 'a', true)",
+       "(do (insert 'Trades (list (as 'SYM [\"a\"]) (as 'I64 [0Nl]) (as 'F64 "
+       "[0Nl]) (as 'DATE [2026.07.10]) (as 'TIMESTAMP [0Nl]) (as 'TIME [0Nl]) (as "
+       "'B8 [true]))) 0)",
+       "INSERT 0 1");
+  does("UPDATE trades SET qty = qty + 1, px = 2, sym = 'z' WHERE qty > 5",
+       "((fn [n] (do (update {Qty: (+ Qty 1) Px: (as 'F64 2) Sym: \"z\" from: "
+       "'Trades where: (> Qty 5)}) n)) (count (select {from: Trades where: (> Qty "
+       "5)})))",
+       "UPDATE");
+  does("DELETE FROM trades WHERE ok",
+       "((fn [n] (do (delete {from: 'Trades where: Ok}) n)) (count (select {from: "
+       "Trades where: Ok})))",
+       "DELETE");
+  does("DELETE FROM trades",
+       "((fn [n] (do (set Trades (take Trades 0)) n)) (count Trades))", "DELETE");
+
+  bad("CREATE TABLE \"Trades\" (a int)", "42P07", "already exists");
+  bad("CREATE TABLE t2 (a int PRIMARY KEY)", "0A000", "constraint or default");
+  bad("CREATE TABLE t2 (a int DEFAULT 1)", "0A000", "constraint or default");
+  bad("CREATE TABLE t2 (a serial)", "0A000", "type of column \"a\"");
+  bad("CREATE TABLE t2 (a numeric(10,2))", "0A000", "type of column \"a\"");
+  bad("CREATE TABLE t2 (a int, UNIQUE (a))", "0A000", "table constraint");
+  bad("CREATE TEMP TABLE t2 (a int)", "0A000", "temporary");
+  bad("CREATE TABLE \"my table\" (a int)", "0A000", "name \"my table\"");
+  bad("DROP TABLE nope", "42P01", "table \"nope\" does not exist");
+  bad("DROP INDEX i", "0A000", "anything but a table");
+  bad("INSERT INTO dup VALUES (1, 2, 3)", "42601", "more expressions");
+  bad("INSERT INTO dup (ab) VALUES (1)", "42702", "ambiguous");
+  bad("INSERT INTO trades (sym, sym) VALUES ('a', 'b')", "42701", "more than once");
+  bad("INSERT INTO trades (sym) VALUES ('a')", "0A000", "\"Ok\" cannot hold a NULL");
+  bad("INSERT INTO dup VALUES (1 + 1, 2)", "0A000", "not a constant");
+  bad("INSERT INTO dup SELECT * FROM dup", "0A000", "INSERT ... SELECT");
+  bad("INSERT INTO dup VALUES (1, 2) RETURNING *", "0A000", "RETURNING");
+  bad("INSERT INTO dup VALUES ('x', 2)", "22P02", "type integer");
+  bad("UPDATE trades SET nope = 1", "42703", "\"nope\"");
+  bad("UPDATE trades SET day = qty", "0A000", "this conversion");
+  bad("UPDATE trades SET qty = 1 FROM dup", "0A000", "UPDATE ... FROM");
+  bad("DELETE FROM trades USING dup", "0A000", "DELETE ... USING");
   bad("BEGIN", "0A000", "TransactionStmt");
 
   rpg_sql_t r;
-  if (!rpg_sql_translate("", &schema, &r) || r.nstmts != 0)
-    failures++, fprintf(stderr, "sql: empty text is not zero statements\n");
+  if (!rpg_sql_translate(" ; ", &schema, &r) || r.rayfall != NULL || r.next != 0)
+    failures++, fprintf(stderr, "sql: empty text is a statement\n");
   rpg_sql_free(&r);
-  if (!rpg_sql_translate("SELECT sym FROM trades; SELECT qty FROM trades", &schema,
-                         &r) ||
-      r.nstmts != 2)
-    failures++, fprintf(stderr, "sql: two statements are not two\n");
+  const char *two = "SELECT sym FROM trades; SELECT qty FROM trades";
+  if (!rpg_sql_translate(two, &schema, &r) || r.next == 0 ||
+      strcmp(two + r.next, " SELECT qty FROM trades") != 0)
+    failures++, fprintf(stderr, "sql: the second statement is not found\n");
   rpg_sql_free(&r);
 
   ray_runtime_destroy(rt);
