@@ -2614,7 +2614,8 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
   stmt->kind = RPG_DONE;
   stmt->ddl = true;
   for (int i = 0; i < t->schema->ntables; i++) {
-    if (strcmp(t->schema->tables[i].name, name) != 0)
+    if (t->schema->tables[i].schema != NULL || /* the catalog's own */
+        strcmp(t->schema->tables[i].name, name) != 0)
       continue;
     if (c->if_not_exists)
       emit(t, "0");
@@ -2667,12 +2668,30 @@ static void tr_drop(tr_t *t, const PgQuery__DropStmt *d, rpg_sql_t *stmt) {
   for (size_t i = 0; i < d->n_objects && !t->failed; i++) {
     const PgQuery__List *q = d->objects[i]->list;
     const char *name = string_of(q->items[q->n_items - 1]);
-    int ti = find_name(name, t->schema->tables, t->schema->ntables,
-                       sizeof(rpg_table_t));
+    const char *in = q->n_items > 1 ? string_of(q->items[q->n_items - 2]) : NULL;
+    /* One of rayforce's tables alone: the catalog's are not to be dropped. */
+    bool folded = name_is_folded(name), system = false;
+    int ti = -1;
+    for (int k = 0; k < t->schema->ntables; k++) {
+      const rpg_table_t *tb = &t->schema->tables[k];
+      if (tb->schema != NULL) {
+        system = system || (strcmp(tb->name, name) == 0 &&
+                            strcmp(tb->schema, in ? in : "pg_catalog") == 0);
+      } else if (in != NULL && strcmp(in, "public") != 0) {
+        continue;
+      } else if (strcmp(tb->name, name) == 0) {
+        ti = k;
+        break;
+      } else if (folded && strcasecmp(tb->name, name) == 0) {
+        ti = ti == -1 ? k : -2;
+      }
+    }
     if (ti >= 0)
       EMIT(t, " (del ", t->schema->tables[ti].name, ")");
     else if (ti == -2)
       fail(t, RPG_AMBIGUOUS, "table \"%s\" is ambiguous", name);
+    else if (system)
+      fail(t, "42501", "permission denied: \"%s\" is a system catalog", name);
     else if (!d->missing_ok)
       fail(t, RPG_NO_TABLE, "table \"%s\" does not exist", name);
   }

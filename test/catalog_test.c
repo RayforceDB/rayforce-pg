@@ -80,6 +80,16 @@ static void expect(const char *sql, const char *want) {
   rpg_sql_free(&stmt);
 }
 
+/* `sql` translates, and to a statement for rayforce. */
+static void creates(const char *sql) {
+  rpg_sql_t stmt;
+  if (!rpg_sql_translate(sql, &schema, &stmt) || stmt.catalog) {
+    fprintf(stderr, "catalog: %s: %s\n", sql, stmt.error ? stmt.error : "the catalog's");
+    failures++;
+  }
+  rpg_sql_free(&stmt);
+}
+
 int main(void) {
   ray_runtime_t *rt = ray_runtime_create(0, NULL);
   static const rpg_column_t trades[] = {
@@ -268,6 +278,14 @@ int main(void) {
   expect("SELECT relname FROM pg_class c JOIN notes n ON n.id = c.oid",
          "ERROR 0A000 a statement that reads both the catalog and a table");
   expect("DELETE FROM pg_class WHERE oid = 1", "ERROR 42501 permission denied");
+  /* The catalog's tables are not rayforce's to drop, nor do their names
+   * stand in the way of a new table. */
+  expect("DROP TABLE pg_class", "ERROR 42501 permission denied");
+  expect("DROP TABLE IF EXISTS information_schema.tables",
+         "ERROR 42501 permission denied");
+  expect("DROP TABLE tables", "ERROR 42P01 table \"tables\" does not exist");
+  creates("CREATE TABLE columns (a int)");
+  creates("DROP TABLE public.notes");
   expect("SELECT * FROM tables", "ERROR 42P01 relation \"tables\" does not exist");
   expect("SELECT * FROM public.pg_class", "ERROR 42P01 relation \"public.pg_class\"");
 
