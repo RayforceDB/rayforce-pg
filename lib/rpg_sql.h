@@ -66,7 +66,10 @@ typedef struct {
   char tag[32]; /* command tag: "SELECT", "UPDATE", "INSERT 0 2" */
   bool ddl;     /* the statement changes the schema */
   char **names; /* RPG_ROWS: the result's column names, in order */
+  int8_t *types; /* and their rayforce types, 0 where none could be told */
   int ncols;
+  int8_t *ptypes; /* rpg_sql_describe: the type of $1, $2, ..., 0 for none */
+  int nparams;
   size_t next;      /* offset of the text after this statement, 0 at the end */
   char sqlstate[6]; /* set, with error, when the translation failed */
   char *error;
@@ -82,6 +85,26 @@ typedef struct {
  * table or column of any case when exactly one does. */
 bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
                        rpg_sql_t *out);
+
+/* As rpg_sql_translate, for a statement that may hold parameters: out tells
+ * the type each stands for, by where it stands, and the result's columns.
+ * out->rayfall is not to be run: the parameters have no values in it. */
+bool rpg_sql_describe(const char *sql, const rpg_schema_t *schema,
+                      rpg_sql_t *out);
+
+/* A parameter's value: as text in its type's input syntax, NULL for a NULL,
+ * and the rayforce type it is known to be of, 0 when it is not known. */
+typedef struct {
+  const char *text;
+  int8_t type;
+} rpg_param_t;
+
+/* `sql` with each $n replaced by the literal params[n - 1] is, to give to
+ * rpg_sql_translate: owned by the caller. NULL, with out->error and
+ * out->sqlstate set, when a parameter has no value or `sql` does not scan. */
+char *rpg_sql_bind(const char *sql, const rpg_param_t *params, int nparams,
+                   rpg_sql_t *out);
+
 void rpg_sql_free(rpg_sql_t *out);
 
 #endif /* RAYFORCE_PG_SQL_H */

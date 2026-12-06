@@ -85,6 +85,38 @@ static void does(const char *sql, const char *rayfall, const char *tag) {
   rpg_sql_free(&r);
 }
 
+/* `sql`, which holds parameters, is described: `ptypes` and `types` are the
+ * rayforce types of the parameters and of the result's columns. */
+static void describes(const char *sql, const int8_t *ptypes, int nparams,
+                      const int8_t *types, int ncols) {
+  rpg_sql_t r;
+  bool ok = rpg_sql_describe(sql, &schema, &r) && r.nparams == nparams &&
+            r.ncols == ncols;
+  for (int i = 0; ok && i < nparams; i++)
+    ok = r.ptypes[i] == ptypes[i];
+  for (int i = 0; ok && i < ncols; i++)
+    ok = r.types[i] == types[i];
+  if (!ok) {
+    fprintf(stderr, "sql: %s: described wrongly: %s\n", sql, r.error ? r.error : "");
+    failures++;
+  }
+  rpg_sql_free(&r);
+}
+
+/* `sql` with `params` in place of its parameters is `want`. */
+static void binds(const char *sql, const rpg_param_t *params, int n,
+                  const char *want) {
+  rpg_sql_t r;
+  char *got = rpg_sql_bind(sql, params, n, &r);
+  if (got == NULL ? want != NULL : want == NULL || strcmp(got, want) != 0) {
+    fprintf(stderr, "sql: %s\n  bound %s\n  want  %s\n", sql,
+            got ? got : r.error, want ? want : "(an error)");
+    failures++;
+  }
+  free(got);
+  rpg_sql_free(&r);
+}
+
 /* `sql` is refused with `sqlstate` and a message containing `text`. */
 static void bad(const char *sql, const char *sqlstate, const char *text) {
   rpg_sql_t r;
@@ -353,6 +385,28 @@ int main(void) {
       strcmp(two + r.next, " SELECT qty FROM trades") != 0)
     failures++, fprintf(stderr, "sql: the second statement is not found\n");
   rpg_sql_free(&r);
+
+  describes("SELECT sym, qty + $1, px, day, ok, count(*) FROM trades WHERE sym = $2 "
+            "AND day > $3 AND sym LIKE $4 GROUP BY sym, qty, px, day, ok LIMIT $5",
+            (int8_t[]){RAY_I64, RAY_SYM, RAY_DATE, RAY_STR, RAY_I64}, 5,
+            (int8_t[]){RAY_SYM, RAY_I64, RAY_F64, RAY_DATE, RAY_BOOL, RAY_I64}, 6);
+  describes("SELECT $1::int4, $2, $2::date FROM trades WHERE qty IN ($3, 5)",
+            (int8_t[]){RAY_I32, RAY_DATE, RAY_I64}, 3,
+            (int8_t[]){RAY_I32, 0, RAY_DATE}, 3);
+  describes("INSERT INTO trades (sym, px, ok) VALUES ($1, $2, $3)",
+            (int8_t[]){RAY_SYM, RAY_F64, RAY_BOOL}, 3, NULL, 0);
+  describes("UPDATE trades SET ts = $2 WHERE qty BETWEEN $1 AND $3",
+            (int8_t[]){RAY_I64, RAY_TIMESTAMP, RAY_I64}, 3, NULL, 0);
+  bad("SELECT sym FROM trades WHERE qty = $1", "42P02", "no parameter $1");
+
+  const rpg_param_t ps[] = {{"-5", RAY_I64}, {"it's", RAY_STR}, {NULL, 0},
+                            {"7", 0},        {"t", RAY_BOOL},   {"NaN", RAY_F64},
+                            {"1.5e3", RAY_F64}};
+  binds("SELECT a-$1, $2, '$1', $3 -- $4\nFROM t WHERE x = $4 AND $5 AND $6 > $7",
+        ps, 7,
+        "SELECT a- -5 ,  'it''s' , '$1',  NULL  -- $4\nFROM t WHERE x =  '7'  AND  "
+        "true  AND  'NaN'  >  1.5e3 ");
+  binds("SELECT $2", ps, 1, NULL);
 
   ray_runtime_destroy(rt);
   if (failures)

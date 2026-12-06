@@ -49,6 +49,7 @@
 #define RPG_BAD_TEXT "22P02"
 #define RPG_GROUPING "42803"
 #define RPG_DUP_TABLE "42P07"
+#define RPG_NO_PARAM "42P02"
 #define RPG_DUP_COLUMN "42701"
 #define RPG_BAD_DATETIME "22007"
 
@@ -104,6 +105,7 @@ typedef struct {
   cte_t *ctes; /* the WITH queries in sight, the innermost last */
   int nctes;
   int ids; /* source and join ids given so far */
+  bool describe; /* parameters are allowed, and stand for no value */
   group_t *grp;
   rpg_buf_t out;
   rpg_sql_t *res;
@@ -413,6 +415,10 @@ static bool is_string_const(const PgQuery__Node *n) {
  * for a string literal, whose type PostgreSQL takes from where it stands. */
 static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_PARAM_REF: {
+    int i = n->param_ref->number;
+    return i >= 1 && i <= t->res->nparams ? t->res->ptypes[i - 1] : 0;
+  }
   case PG_QUERY__NODE__NODE_A_CONST: {
     const PgQuery__AConst *c = n->a_const;
     if (c->isnull)
@@ -642,6 +648,29 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
 
 static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint);
 
+/* A parameter, standing where a value of `type` is expected: note the type
+ * and write a value of it, for the text to be whole. */
+static void tr_param(tr_t *t, const PgQuery__ParamRef *p, int8_t type) {
+  rpg_sql_t *r = t->res;
+  if (!t->describe || p->number < 1 || p->number > 65535) {
+    fail(t, RPG_NO_PARAM, "there is no parameter $%d", p->number);
+    return;
+  }
+  if (p->number > r->nparams) {
+    int8_t *types = realloc(r->ptypes, (size_t)p->number * sizeof *types);
+    if (types == NULL) {
+      fail(t, RPG_OOM, "out of memory");
+      return;
+    }
+    memset(types + r->nparams, 0, (size_t)(p->number - r->nparams));
+    r->ptypes = types;
+    r->nparams = p->number;
+  }
+  if (r->ptypes[p->number - 1] == 0)
+    r->ptypes[p->number - 1] = type;
+  emit(t, is_text(type) || type == 0 ? "\"\"" : type == RAY_BOOL ? "false" : "0Nl");
+}
+
 /* A NULL of a known type; rayforce has no untyped one to put in a column. */
 static void tr_null(tr_t *t, int8_t type) {
   const char *null = type == RAY_I64         ? "0Nl"
@@ -721,7 +750,8 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   switch (e->kind) {
   case PG_QUERY__A__EXPR__KIND__AEXPR_LIKE:
   case PG_QUERY__A__EXPR__KIND__AEXPR_ILIKE:
-    if (!is_string_const(e->rexpr)) {
+    if (!is_string_const(e->rexpr) &&
+        e->rexpr->node_case != PG_QUERY__NODE__NODE_PARAM_REF) {
       unsupported(t, "LIKE with a pattern that is not a constant");
       return;
     }
@@ -729,7 +759,10 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
     emit(t, e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_LIKE ? "like " : "ilike ");
     tr_expr(t, e->lexpr, RAY_STR);
     emit(t, " ");
-    tr_like_pattern(t, e->rexpr->a_const->sval->sval);
+    if (is_string_const(e->rexpr))
+      tr_like_pattern(t, e->rexpr->a_const->sval->sval);
+    else
+      tr_param(t, e->rexpr->param_ref, RAY_STR);
     emit(t, negated ? "))" : ")");
     return;
 
@@ -804,6 +837,10 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
   const char *sym = type_symbol(to);
   if (is_string_const(n)) {
     tr_literal(t, n->a_const->sval->sval, to);
+    return;
+  }
+  if (n->node_case == PG_QUERY__NODE__NODE_PARAM_REF) {
+    tr_param(t, n->param_ref, to);
     return;
   }
   if (n->node_case == PG_QUERY__NODE__NODE_A_CONST && n->a_const->isnull) {
@@ -1187,6 +1224,9 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   case PG_QUERY__NODE__NODE_A_CONST:
     tr_const(t, n->a_const, hint);
     break;
+  case PG_QUERY__NODE__NODE_PARAM_REF:
+    tr_param(t, n->param_ref, hint);
+    break;
   case PG_QUERY__NODE__NODE_COLUMN_REF: {
     col_t c;
     if (column_of(t, n->column_ref, &c))
@@ -1431,6 +1471,14 @@ static void tr_sort(tr_t *t, const PgQuery__SelectStmt *s, const outs_t *o,
 /* LIMIT or OFFSET as a non-negative integer constant. */
 static bool limit_of(tr_t *t, const PgQuery__Node *n, const char *what,
                      int32_t *out) {
+  if (n->node_case == PG_QUERY__NODE__NODE_PARAM_REF && t->describe) {
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    tr_param(t, n->param_ref, RAY_I64);
+    rpg_buf_t unused = swap_out(t, saved);
+    rpg_buf_free(&unused);
+    *out = 1;
+    return !t->failed;
+  }
   if (n->node_case != PG_QUERY__NODE__NODE_A_CONST ||
       n->a_const->val_case != PG_QUERY__A__CONST__VAL_IVAL ||
       n->a_const->ival->ival < 0)
@@ -1932,8 +1980,10 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
   strcpy(stmt->tag, "SELECT");
   stmt->kind = RPG_ROWS;
   stmt->names = o.names;
+  stmt->types = o.types;
   stmt->ncols = o.n;
   o.names = NULL;
+  o.types = NULL;
   o.n = 0;
   outs_free(&o);
 }
@@ -2096,6 +2146,7 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
     for (size_t i = 0; i < row->n_items && !t->failed; i++) {
       const PgQuery__Node *v = row->items[i];
       if (v->node_case != PG_QUERY__NODE__NODE_A_CONST &&
+          v->node_case != PG_QUERY__NODE__NODE_PARAM_REF &&
           !(v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST &&
             is_string_const(v->type_cast->arg)))
         unsupported(t, "INSERT of a value that is not a constant");
@@ -2229,10 +2280,10 @@ static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
   stmt->kind = RPG_COUNT;
 }
 
-bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
-                       rpg_sql_t *out) {
+static bool translate(const char *sql, const rpg_schema_t *schema,
+                      rpg_sql_t *out, bool describe) {
   memset(out, 0, sizeof *out);
-  tr_t t = {.schema = schema, .res = out};
+  tr_t t = {.schema = schema, .res = out, .describe = describe};
 
   PgQueryProtobufParseResult parsed = pg_query_parse_protobuf(sql);
   PgQuery__ParseResult *tree = NULL;
@@ -2289,7 +2340,109 @@ bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
   return !t.failed;
 }
 
+bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
+                       rpg_sql_t *out) {
+  return translate(sql, schema, out, false);
+}
+
+bool rpg_sql_describe(const char *sql, const rpg_schema_t *schema,
+                      rpg_sql_t *out) {
+  return translate(sql, schema, out, true);
+}
+
+static bool bind_fail(rpg_sql_t *out, const char *sqlstate, const char *fmt,
+                      int n) {
+  char msg[96];
+  snprintf(msg, sizeof msg, fmt, n);
+  memcpy(out->sqlstate, sqlstate, 6);
+  out->error = strdup(msg);
+  return false;
+}
+
+/* A parameter's value as a literal the translator reads in its type. */
+static bool put_literal(rpg_buf_t *b, const rpg_param_t *p) {
+  const char *s = p->text;
+  if (s == NULL) {
+    rpg_put_bytes(b, " NULL ", 6);
+    return true;
+  }
+  bool number = is_int(p->type) || is_float(p->type);
+  if (number) {
+    /* Bare when it is a plain number; "NaN" and the like stay quoted. */
+    const char *d = s + (*s == '-');
+    size_t n = strspn(d, is_int(p->type) ? "0123456789" : "0123456789.eE+-");
+    number = *d >= '0' && *d <= '9' && d[n] == '\0';
+  }
+  if (number || (p->type == RAY_BOOL && (strcmp(s, "true") == 0 ||
+                                         strcmp(s, "false") == 0))) {
+    rpg_put_bytes(b, " ", 1);
+    rpg_put_bytes(b, s, strlen(s));
+    rpg_put_bytes(b, " ", 1);
+    return true;
+  }
+  if (p->type == RAY_BOOL && (strcmp(s, "t") == 0 || strcmp(s, "f") == 0)) {
+    rpg_put_cstr(b, *s == 't' ? " true " : " false ");
+    b->len--;
+    return true;
+  }
+  rpg_put_bytes(b, " '", 2);
+  for (; *s; s++)
+    rpg_put_bytes(b, *s == '\'' ? "''" : s, *s == '\'' ? 2 : 1);
+  rpg_put_bytes(b, "' ", 2);
+  return true;
+}
+
+char *rpg_sql_bind(const char *sql, const rpg_param_t *params, int nparams,
+                   rpg_sql_t *out) {
+  memset(out, 0, sizeof *out);
+  PgQueryScanResult scanned = pg_query_scan(sql);
+  PgQuery__ScanResult *scan = NULL;
+  rpg_buf_t b = {0};
+  bool ok = true;
+  if (scanned.error != NULL) {
+    memcpy(out->sqlstate, RPG_SYNTAX, 6);
+    out->error = strdup(scanned.error->message);
+    ok = false;
+  } else {
+    scan = pg_query__scan_result__unpack(NULL, scanned.pbuf.len,
+                                         (const uint8_t *)scanned.pbuf.data);
+    if (scan == NULL)
+      ok = bind_fail(out, RPG_OOM, "out of memory", 0);
+  }
+
+  size_t at = 0;
+  for (size_t i = 0; ok && i < scan->n_tokens; i++) {
+    const PgQuery__ScanToken *k = scan->tokens[i];
+    if (k->token != PG_QUERY__TOKEN__PARAM)
+      continue;
+    int n = atoi(sql + k->start + 1);
+    if (n < 1 || n > nparams) {
+      ok = bind_fail(out, RPG_NO_PARAM, "there is no parameter $%d", n);
+      break;
+    }
+    rpg_put_bytes(&b, sql + at, (size_t)k->start - at);
+    put_literal(&b, &params[n - 1]);
+    at = (size_t)k->end;
+  }
+  if (ok) {
+    rpg_put_cstr(&b, sql + at);
+    if (b.oom)
+      ok = bind_fail(out, RPG_OOM, "out of memory", 0);
+  }
+
+  if (scan != NULL)
+    pg_query__scan_result__free_unpacked(scan, NULL);
+  pg_query_free_scan_result(scanned);
+  if (!ok) {
+    rpg_buf_free(&b);
+    return NULL;
+  }
+  return (char *)b.data;
+}
+
 void rpg_sql_free(rpg_sql_t *out) {
+  free(out->types);
+  free(out->ptypes);
   free_strings(out->names, out->ncols);
   free(out->rayfall);
   free(out->error);
