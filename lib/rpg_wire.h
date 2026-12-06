@@ -78,7 +78,8 @@ void rpg_put_bind_complete(rpg_buf_t *b);
 void rpg_put_close_complete(rpg_buf_t *b);
 void rpg_put_no_data(rpg_buf_t *b);
 void rpg_put_portal_suspended(rpg_buf_t *b);
-void rpg_put_param_desc(rpg_buf_t *b, const uint32_t *oids, int16_t n);
+/* n: 0..65535. */
+void rpg_put_param_desc(rpg_buf_t *b, const uint32_t *oids, int n);
 /* severity: "ERROR", "FATAL", ...; sqlstate: five characters. */
 void rpg_put_error(rpg_buf_t *b, const char *severity, const char *sqlstate,
                    const char *message);

@@ -740,7 +740,7 @@ static void on_describe(client_t *c, const rpg_msg_t *m) {
         return;
       }
     }
-    rpg_put_param_desc(&c->out, st->poids, (int16_t)st->nparams);
+    rpg_put_param_desc(&c->out, st->poids, st->nparams);
     if (rows)
       put_row_desc(c, d, oids, NULL, 0);
     else

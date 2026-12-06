@@ -230,6 +230,13 @@ static void test_extended(void) {
 
   rpg_buf_t out = {0};
   rpg_put_parse_complete(&out);
+  /* More parameters than a signed 16-bit count holds. */
+  uint32_t *many = calloc(40000, sizeof *many);
+  rpg_buf_t wide = {0};
+  rpg_put_param_desc(&wide, many, 40000);
+  CHECK(wide.len == 1 + 4 + 2 + 40000 * 4 && wide.data[5] == 0x9C && wide.data[6] == 0x40);
+  rpg_buf_free(&wide);
+  free(many);
   rpg_put_param_desc(&out, (uint32_t[]){23, 25}, 2);
   rpg_put_no_data(&out);
   CHECK(out.len == 5 + 15 + 5 &&

@@ -197,9 +197,9 @@ void rpg_put_close_complete(rpg_buf_t *b) { put_empty(b, '3'); }
 void rpg_put_no_data(rpg_buf_t *b) { put_empty(b, 'n'); }
 void rpg_put_portal_suspended(rpg_buf_t *b) { put_empty(b, 's'); }
 
-void rpg_put_param_desc(rpg_buf_t *b, const uint32_t *oids, int16_t n) {
+void rpg_put_param_desc(rpg_buf_t *b, const uint32_t *oids, int n) {
   size_t at = rpg_msg_begin(b, 't');
-  rpg_put_i16(b, n);
+  rpg_put_i16(b, (int16_t)(uint16_t)n); /* the count is unsigned on the wire */
   for (int i = 0; i < n; i++)
     rpg_put_i32(b, (int32_t)oids[i]);
   rpg_msg_end(b, at);
