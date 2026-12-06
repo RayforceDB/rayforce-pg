@@ -62,6 +62,7 @@ WITH x AS (SELECT sym FROM syms WHERE lot > 8) SELECT a.sym, b.sym FROM x a JOIN
 CREATE TABLE t (a int, b text, c float8, d date, e bigint)
 INSERT INTO t VALUES (1, 'x', 1.5, '2026-01-02', 10), (2, 'y', 2.5, '2026-01-03', 20), (3, 'z', 3.5, '2026-01-04', 30)
 INSERT INTO t (b, a) VALUES ('w', 4)
+INSERT INTO t VALUES (5, NULL, NULL, NULL, NULL), (6, 'v', 0.5, '2026-02-01', 60), (7, NULL, NULL, NULL, NULL)
 SELECT a, b, c, d, e FROM t ORDER BY a
 UPDATE t SET c = c * 2, b = 'u', e = 7 WHERE a > 1 AND a < 4
 UPDATE t SET e = c WHERE a = 1

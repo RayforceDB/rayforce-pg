@@ -2081,6 +2081,13 @@ static void tr_drop(tr_t *t, const PgQuery__DropStmt *d, rpg_sql_t *stmt) {
   emit(t, " 0)");
 }
 
+/* The text of a string literal, or of one under a cast; NULL for another. */
+static const char *string_value(const PgQuery__Node *n) {
+  if (n->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
+    n = n->type_cast->arg;
+  return is_string_const(n) ? n->a_const->sval->sval : NULL;
+}
+
 /* A column of nulls, n long, for the columns an INSERT does not name. */
 static void emit_nulls(tr_t *t, const rpg_column_t *col, size_t n) {
   if (col->type == RAY_BOOL || col->type == RAY_U8 || col->type == RAY_GUID) {
@@ -2163,13 +2170,22 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
     EMIT(t, " (as ", type_symbol(col->type), " [");
     for (size_t r = 0; r < nrows && !t->failed; r++) {
       const PgQuery__Node *v = sel->values_lists[r]->list->items[source[c]];
+      const char *text;
       bool null = v->node_case == PG_QUERY__NODE__NODE_A_CONST && v->a_const->isnull;
       emit(t, r ? " " : "");
       if (null && !is_text(col->type) &&
           (col->type == RAY_BOOL || col->type == RAY_U8 || col->type == RAY_GUID))
         fail(t, RPG_UNSUPPORTED, "column \"%s\" cannot hold a NULL", col->name);
       else if (null)
-        emit(t, is_text(col->type) ? "\"\"" : "0Nl");
+        /* a vector literal takes a null of its elements' own kind */
+        emit(t, is_text(col->type)           ? "\"\""
+                : is_float(col->type)        ? "0Nf"
+                : col->type == RAY_DATE      ? "0Nd"
+                : col->type == RAY_TIME      ? "0Nt"
+                : col->type == RAY_TIMESTAMP ? "0Np"
+                                             : "0Nl");
+      else if (col->type == RAY_GUID && (text = string_value(v)) != NULL)
+        emit_string(t, text); /* the vector is cast as a whole */
       else if (v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
         tr_literal(t, v->type_cast->arg->a_const->sval->sval, col->type);
       else
