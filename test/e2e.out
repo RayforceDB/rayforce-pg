@@ -11,6 +11,14 @@ ERROR:  FOR UPDATE is not supported
 ERROR:  syntax error at or near "SELEC"
 public|Trades|table|rayforce
 public|rayforce
+Sym|text|||
+Qty|bigint|||
+Px|double precision|||
+Day|date|||
+Ts|timestamp without time zone|||
+Ok|boolean|||
+Note|text|||
+Id|integer|||
 Sym|text
 Qty|bigint
 ERROR:  a transaction is not supported
