@@ -13,6 +13,9 @@ build/rayforce-pg -l 5432 7701                  # PostgreSQL clients on 127.0.0.
 psql "host=127.0.0.1 user=me password=secret"
 ```
 
+With `-c cert.pem -k key.pem` the service offers TLS (`sslmode=require`);
+without them the password travels in the clear.
+
 Each client gets its own IPC connection to rayforce, opened with the
 client's password. SQL is parsed by PostgreSQL's own parser and translated
 to Rayfall; what rayforce cannot run is refused with SQLSTATE `0A000`.
@@ -24,6 +27,9 @@ to Rayfall; what rayforce cannot run is refused with SQLSTATE `0A000`.
   (psycopg: `autocommit=True`; pgjdbc is so by default).
 - Simple and extended protocol, parameters and results in text or binary.
   Tested in CI with psql, psycopg 3, pgjdbc and pgx.
+- An error from rayforce carries the SQLSTATE nearest its code: `type` is
+  `42804`, `domain` `22023`, `name` `42704`, `nyi` `0A000`; a code with no
+  near one is `XX000`.
 - The semantics of NULL are rayforce's: an empty string is NULL, NULL equals
   NULL and sorts first.
 
@@ -37,7 +43,7 @@ make drivers # psycopg, pgjdbc and pgx against the service; needs python3, java 
 ```
 
 Fetches and builds the pinned dependencies into `deps/`: rayforce `v3.5.0` and
-libpg_query `17-6.2.5`. Needs a C17 compiler, `make` and `git`. Linux and macOS.
+libpg_query `17-6.2.5`. Needs a C17 compiler, `make`, `git` and OpenSSL. Linux and macOS.
 
 ## License
 
