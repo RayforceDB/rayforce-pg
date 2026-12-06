@@ -23,7 +23,7 @@ to Rayfall; what rayforce cannot run is refused with SQLSTATE `0A000`.
   driver that opens a transaction by itself must be set to autocommit
   (psycopg: `autocommit=True`; pgjdbc is so by default).
 - Simple and extended protocol, parameters and results in text or binary.
-  Tested in CI with psql, psycopg 3 and pgjdbc.
+  Tested in CI with psql, psycopg 3, pgjdbc and pgx.
 - The semantics of NULL are rayforce's: an empty string is NULL, NULL equals
   NULL and sorts first.
 
@@ -33,7 +33,7 @@ to Rayfall; what rayforce cannot run is refused with SQLSTATE `0A000`.
 make test   # unit tests
 make e2e    # psql against the service; needs psql
 make diff    # the same statements against PostgreSQL; needs initdb, postgres, psql
-make drivers # psycopg and pgjdbc against the service; needs python3 and java
+make drivers # psycopg, pgjdbc and pgx against the service; needs python3, java and go
 ```
 
 Fetches and builds the pinned dependencies into `deps/`: rayforce `v3.5.0` and

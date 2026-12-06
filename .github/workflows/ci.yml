@@ -43,4 +43,4 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "psycopg[binary]"
-          make drivers CC=clang PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg jdbc"
+          make drivers CC=clang PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg jdbc pgx"
