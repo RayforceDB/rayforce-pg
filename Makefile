@@ -89,8 +89,15 @@ e2e: build/rayforce-pg $(CORE)/rayforce
 diff: build/rayforce-pg $(CORE)/rayforce
 	./test/diff.sh $(CORE)/rayforce build/rayforce-pg
 
-drivers: build/rayforce-pg $(CORE)/rayforce
-	./test/drivers.sh $(CORE)/rayforce build/rayforce-pg
+JDBC_VERSION ?= 42.7.4
+JDBC_JAR ?= deps/postgresql-$(JDBC_VERSION).jar
+
+deps/postgresql-$(JDBC_VERSION).jar:
+	mkdir -p deps
+	curl -fsSL -o $@ https://repo1.maven.org/maven2/org/postgresql/postgresql/$(JDBC_VERSION)/postgresql-$(JDBC_VERSION).jar
+
+drivers: build/rayforce-pg $(CORE)/rayforce $(JDBC_JAR)
+	JDBC_JAR=$(JDBC_JAR) ./test/drivers.sh $(CORE)/rayforce build/rayforce-pg
 
 clean:
 	rm -rf build

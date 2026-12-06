@@ -2,7 +2,8 @@
 # Real drivers: each test/drivers/* program -> rayforce-pg -> rayforce.
 #   test/drivers.sh RAYFORCE RAYFORCE_PG
 # A driver that is not installed is skipped, unless DRIVERS names it:
-# DRIVERS="psycopg" fails when psycopg is missing.
+# DRIVERS="psycopg jdbc" fails when either is missing. JDBC_JAR is the
+# pgjdbc jar.
 set -eu
 
 rayforce=$1
@@ -27,4 +28,12 @@ if "$python" -c "import psycopg" 2>/dev/null; then
 else
   case " ${DRIVERS:-} " in *" psycopg "*) echo "drivers: psycopg is not installed" >&2; exit 1 ;; esac
   echo "drivers: psycopg skipped"
+fi
+
+if [ -f "${JDBC_JAR:-}" ] && command -v java >/dev/null 2>&1; then
+  java -cp "$JDBC_JAR" "$dir/drivers/JdbcTest.java"
+  echo "drivers: jdbc ok"
+else
+  case " ${DRIVERS:-} " in *" jdbc "*) echo "drivers: java or the pgjdbc jar is missing" >&2; exit 1 ;; esac
+  echo "drivers: jdbc skipped"
 fi
