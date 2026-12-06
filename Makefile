@@ -4,6 +4,7 @@
 #   make rayforce-pg   build the service into build/
 #   make test    build and run the unit tests
 #   make e2e     run psql against the service and a rayforce server
+#   make diff    compare answers with a real PostgreSQL (PG_BIN=its bin directory)
 #   make clean   remove build output (keeps deps/)
 #   make distclean
 #
@@ -84,10 +85,13 @@ $(CORE)/rayforce: $(CORE_LIB)
 e2e: build/rayforce-pg $(CORE)/rayforce
 	./test/e2e.sh $(CORE)/rayforce build/rayforce-pg
 
+diff: build/rayforce-pg $(CORE)/rayforce
+	./test/diff.sh $(CORE)/rayforce build/rayforce-pg
+
 clean:
 	rm -rf build
 
 distclean: clean
 	rm -rf deps
 
-.PHONY: deps rayforce-pg test e2e clean distclean
+.PHONY: deps rayforce-pg test e2e diff clean distclean
