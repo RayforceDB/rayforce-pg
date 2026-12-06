@@ -187,6 +187,24 @@ void rpg_put_error(rpg_buf_t *b, const char *severity, const char *sqlstate,
   rpg_msg_end(b, at);
 }
 
+static void put_empty(rpg_buf_t *b, char type) {
+  rpg_msg_end(b, rpg_msg_begin(b, type));
+}
+
+void rpg_put_parse_complete(rpg_buf_t *b) { put_empty(b, '1'); }
+void rpg_put_bind_complete(rpg_buf_t *b) { put_empty(b, '2'); }
+void rpg_put_close_complete(rpg_buf_t *b) { put_empty(b, '3'); }
+void rpg_put_no_data(rpg_buf_t *b) { put_empty(b, 'n'); }
+void rpg_put_portal_suspended(rpg_buf_t *b) { put_empty(b, 's'); }
+
+void rpg_put_param_desc(rpg_buf_t *b, const uint32_t *oids, int16_t n) {
+  size_t at = rpg_msg_begin(b, 't');
+  rpg_put_i16(b, n);
+  for (int i = 0; i < n; i++)
+    rpg_put_i32(b, (int32_t)oids[i]);
+  rpg_msg_end(b, at);
+}
+
 size_t rpg_row_desc_begin(rpg_buf_t *b, int16_t nfields) {
   size_t at = rpg_msg_begin(b, 'T');
   rpg_put_i16(b, nfields);
@@ -297,4 +315,112 @@ const char *rpg_msg_cstr(const rpg_msg_t *m) {
   if (m->len == 0 || memchr(m->body, 0, m->len) != m->body + m->len - 1)
     return NULL;
   return (const char *)m->body;
+}
+
+/* A cursor over a message body; `bad` once it has run past the end. */
+typedef struct {
+  const uint8_t *p;
+  const uint8_t *end;
+  bool bad;
+} reader_t;
+
+static const uint8_t *take(reader_t *r, size_t n) {
+  if (r->bad || (size_t)(r->end - r->p) < n) {
+    r->bad = true;
+    return NULL;
+  }
+  const uint8_t *p = r->p;
+  r->p += n;
+  return p;
+}
+
+static const char *take_cstr(reader_t *r) {
+  const uint8_t *nul = r->bad ? NULL : memchr(r->p, 0, (size_t)(r->end - r->p));
+  if (nul == NULL) {
+    r->bad = true;
+    return NULL;
+  }
+  const char *s = (const char *)r->p;
+  r->p = nul + 1;
+  return s;
+}
+
+static int take_count(reader_t *r) {
+  const uint8_t *p = take(r, 2);
+  return p ? p[0] << 8 | p[1] : 0;
+}
+
+static bool done(const reader_t *r) { return !r->bad && r->p == r->end; }
+
+bool rpg_read_parse(const rpg_msg_t *m, rpg_parse_t *out) {
+  reader_t r = {m->body, m->body + m->len, false};
+  out->name = take_cstr(&r);
+  out->sql = take_cstr(&r);
+  out->nparams = take_count(&r);
+  out->oids = take(&r, (size_t)out->nparams * 4);
+  return done(&r);
+}
+
+uint32_t rpg_parse_oid(const rpg_parse_t *p, int i) {
+  return i < p->nparams ? rpg_load_u32(p->oids + (size_t)i * 4) : 0;
+}
+
+bool rpg_read_bind(const rpg_msg_t *m, rpg_bind_t *out) {
+  reader_t r = {m->body, m->body + m->len, false};
+  out->portal = take_cstr(&r);
+  out->stmt = take_cstr(&r);
+  out->nformats = take_count(&r);
+  out->formats = take(&r, (size_t)out->nformats * 2);
+  out->nparams = take_count(&r);
+  out->params = r.p;
+  for (int i = 0; i < out->nparams && !r.bad; i++) {
+    const uint8_t *p = take(&r, 4);
+    uint32_t n = p ? rpg_load_u32(p) : 0;
+    if (n != UINT32_MAX)
+      take(&r, n);
+  }
+  out->nresults = take_count(&r);
+  out->results = take(&r, (size_t)out->nresults * 2);
+  return done(&r) && (out->nformats <= 1 || out->nformats == out->nparams);
+}
+
+static int16_t format_at(const uint8_t *formats, int n, int i) {
+  const uint8_t *p = n == 0 ? NULL : formats + (n == 1 ? 0 : (size_t)i * 2);
+  return p != NULL && (n == 1 || i < n) ? (int16_t)(p[0] << 8 | p[1]) : 0;
+}
+
+int16_t rpg_bind_param(const rpg_bind_t *b, int i, const uint8_t **data,
+                       size_t *len) {
+  const uint8_t *p = b->params;
+  for (int k = 0;; k++) {
+    uint32_t n = rpg_load_u32(p);
+    p += 4;
+    if (k == i) {
+      *data = n == UINT32_MAX ? NULL : p;
+      *len = n == UINT32_MAX ? 0 : n;
+      return format_at(b->formats, b->nformats, i);
+    }
+    if (n != UINT32_MAX)
+      p += n;
+  }
+}
+
+int16_t rpg_bind_result_format(const rpg_bind_t *b, int col) {
+  return format_at(b->results, b->nresults, col);
+}
+
+bool rpg_read_target(const rpg_msg_t *m, rpg_target_t *out) {
+  reader_t r = {m->body, m->body + m->len, false};
+  const uint8_t *kind = take(&r, 1);
+  out->kind = kind ? (char)*kind : 0;
+  out->name = take_cstr(&r);
+  return done(&r) && (out->kind == 'S' || out->kind == 'P');
+}
+
+bool rpg_read_execute(const rpg_msg_t *m, rpg_execute_t *out) {
+  reader_t r = {m->body, m->body + m->len, false};
+  out->portal = take_cstr(&r);
+  const uint8_t *n = take(&r, 4);
+  out->max_rows = n ? (int32_t)rpg_load_u32(n) : 0;
+  return done(&r) && out->max_rows >= 0;
 }

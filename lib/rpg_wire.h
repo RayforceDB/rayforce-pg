@@ -73,6 +73,12 @@ void rpg_put_backend_key(rpg_buf_t *b, int32_t pid, int32_t key);
 void rpg_put_ready(rpg_buf_t *b, char status);
 void rpg_put_command_complete(rpg_buf_t *b, const char *tag);
 void rpg_put_empty_query(rpg_buf_t *b);
+void rpg_put_parse_complete(rpg_buf_t *b);
+void rpg_put_bind_complete(rpg_buf_t *b);
+void rpg_put_close_complete(rpg_buf_t *b);
+void rpg_put_no_data(rpg_buf_t *b);
+void rpg_put_portal_suspended(rpg_buf_t *b);
+void rpg_put_param_desc(rpg_buf_t *b, const uint32_t *oids, int16_t n);
 /* severity: "ERROR", "FATAL", ...; sqlstate: five characters. */
 void rpg_put_error(rpg_buf_t *b, const char *severity, const char *sqlstate,
                    const char *message);
@@ -132,5 +138,51 @@ int rpg_read_msg(const uint8_t *buf, size_t len, rpg_msg_t *out, size_t *used);
 /* The body as one NUL-terminated string (Query, PasswordMessage), or NULL
  * when it is not exactly that. */
 const char *rpg_msg_cstr(const rpg_msg_t *m);
+
+/* The messages of the extended protocol. Each reader is false for a body
+ * that is not the message; what it gives points into the body. */
+
+typedef struct {
+  const char *name; /* "" for the unnamed statement */
+  const char *sql;
+  int nparams;         /* parameter types given, which may be fewer than $n */
+  const uint8_t *oids; /* read with rpg_parse_oid */
+} rpg_parse_t;
+
+bool rpg_read_parse(const rpg_msg_t *m, rpg_parse_t *out);
+uint32_t rpg_parse_oid(const rpg_parse_t *p, int i); /* 0: not given */
+
+typedef struct {
+  const char *portal;
+  const char *stmt;
+  int nparams;
+  int nformats; /* of the parameters: 0, 1 for all, or one each */
+  const uint8_t *formats;
+  const uint8_t *params;
+  int nresults; /* formats of the result's columns, counted likewise */
+  const uint8_t *results;
+} rpg_bind_t;
+
+bool rpg_read_bind(const rpg_msg_t *m, rpg_bind_t *out);
+/* Parameter i: its format (0 text, 1 binary) and bytes, *data NULL for a
+ * NULL. */
+int16_t rpg_bind_param(const rpg_bind_t *b, int i, const uint8_t **data,
+                       size_t *len);
+int16_t rpg_bind_result_format(const rpg_bind_t *b, int col);
+
+/* Describe and Close name a statement ('S') or a portal ('P'). */
+typedef struct {
+  char kind;
+  const char *name;
+} rpg_target_t;
+
+bool rpg_read_target(const rpg_msg_t *m, rpg_target_t *out);
+
+typedef struct {
+  const char *portal;
+  int32_t max_rows; /* 0: all */
+} rpg_execute_t;
+
+bool rpg_read_execute(const rpg_msg_t *m, rpg_execute_t *out);
 
 #endif /* RAYFORCE_PG_WIRE_H */

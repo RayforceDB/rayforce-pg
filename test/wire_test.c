@@ -164,7 +164,82 @@ static void test_msg(void) {
   CHECK(rpg_read_msg(longlen, sizeof longlen, &m, &used) == RPG_INVALID);
 }
 
+#define MSG(bytes) ((rpg_msg_t){0, (const uint8_t *)(bytes), sizeof(bytes) - 1})
+
+static void test_extended(void) {
+  rpg_parse_t p;
+  rpg_msg_t m = MSG("s1\0SELECT $1\0\0\2\0\0\0\x17\0\0\0\0");
+  CHECK(rpg_read_parse(&m, &p));
+  CHECK(strcmp(p.name, "s1") == 0 && strcmp(p.sql, "SELECT $1") == 0);
+  CHECK(p.nparams == 2 && rpg_parse_oid(&p, 0) == 23 && rpg_parse_oid(&p, 1) == 0 &&
+        rpg_parse_oid(&p, 2) == 0);
+  m = MSG("\0;\0\0\0");
+  CHECK(rpg_read_parse(&m, &p) && p.name[0] == '\0' && p.nparams == 0);
+  m = MSG("\0;\0\0\1\0\0"); /* one type promised, half of it there */
+  CHECK(!rpg_read_parse(&m, &p));
+  m = MSG("\0;\0\0\0x"); /* bytes after the end */
+  CHECK(!rpg_read_parse(&m, &p));
+  m = MSG("abc"); /* no terminator */
+  CHECK(!rpg_read_parse(&m, &p));
+
+  rpg_bind_t b;
+  const uint8_t *data;
+  size_t len;
+  /* portal "p", statement "s"; formats text, binary, text; three parameters:
+   * "ab", four bytes, NULL; results: all binary */
+  m = MSG("p\0s\0\0\3\0\0\0\1\0\0\0\3\0\0\0\2ab\0\0\0\4\0\0\0\7"
+          "\xff\xff\xff\xff\0\1\0\1");
+  CHECK(rpg_read_bind(&m, &b));
+  CHECK(strcmp(b.portal, "p") == 0 && strcmp(b.stmt, "s") == 0 && b.nparams == 3);
+  CHECK(rpg_bind_param(&b, 0, &data, &len) == 0 && len == 2 && memcmp(data, "ab", 2) == 0);
+  CHECK(rpg_bind_param(&b, 1, &data, &len) == 1 && len == 4 && data[3] == 7);
+  CHECK(rpg_bind_param(&b, 2, &data, &len) == 0 && data == NULL);
+  CHECK(rpg_bind_result_format(&b, 0) == 1 && rpg_bind_result_format(&b, 9) == 1);
+  /* no formats: all text */
+  m = MSG("\0\0\0\0\0\1\0\0\0\1x\0\0");
+  CHECK(rpg_read_bind(&m, &b) && rpg_bind_param(&b, 0, &data, &len) == 0 && len == 1);
+  CHECK(rpg_bind_result_format(&b, 0) == 0);
+  /* a format for each of two results */
+  m = MSG("\0\0\0\0\0\0\0\2\0\1\0\0");
+  CHECK(rpg_read_bind(&m, &b) && rpg_bind_result_format(&b, 0) == 1 &&
+        rpg_bind_result_format(&b, 1) == 0 && rpg_bind_result_format(&b, 2) == 0);
+  /* a parameter longer than the message */
+  m = MSG("\0\0\0\0\0\1\0\0\0\x09x\0\0");
+  CHECK(!rpg_read_bind(&m, &b));
+  /* two formats for one parameter */
+  m = MSG("\0\0\0\2\0\0\0\0\0\1\0\0\0\1x\0\0");
+  CHECK(!rpg_read_bind(&m, &b));
+
+  rpg_target_t t;
+  m = MSG("Sname\0");
+  CHECK(rpg_read_target(&m, &t) && t.kind == 'S' && strcmp(t.name, "name") == 0);
+  m = MSG("P\0");
+  CHECK(rpg_read_target(&m, &t) && t.kind == 'P' && t.name[0] == '\0');
+  m = MSG("X\0");
+  CHECK(!rpg_read_target(&m, &t));
+  m = MSG("");
+  CHECK(!rpg_read_target(&m, &t));
+
+  rpg_execute_t e;
+  m = MSG("p\0\0\0\0\x0a");
+  CHECK(rpg_read_execute(&m, &e) && strcmp(e.portal, "p") == 0 && e.max_rows == 10);
+  m = MSG("\0\xff\xff\xff\xff");
+  CHECK(!rpg_read_execute(&m, &e));
+  m = MSG("\0\0\0");
+  CHECK(!rpg_read_execute(&m, &e));
+
+  rpg_buf_t out = {0};
+  rpg_put_parse_complete(&out);
+  rpg_put_param_desc(&out, (uint32_t[]){23, 25}, 2);
+  rpg_put_no_data(&out);
+  CHECK(out.len == 5 + 15 + 5 &&
+        memcmp(out.data, "1\0\0\0\4t\0\0\0\x0e\0\2\0\0\0\x17\0\0\0\x19n\0\0\0\4",
+               25) == 0);
+  rpg_buf_free(&out);
+}
+
 int main(void) {
+  test_extended();
   test_backend();
   test_startup();
   test_msg();
