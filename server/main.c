@@ -46,6 +46,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +57,29 @@
 
 enum { ST_STARTUP, ST_PASSWORD, ST_READY };
 
+/* A statement given by Parse. */
+typedef struct {
+  char *name; /* "": the unnamed one */
+  char *sql;
+  uint32_t *poids; /* the type of each parameter */
+  int nparams;
+  rpg_sql_t desc;  /* what the statement is, its parameters without values */
+  bool described;  /* the client was told the result's types from desc */
+} prepared_t;
+
+/* A statement with its parameters bound, ready to run or run in part. */
+typedef struct {
+  char *name;
+  rpg_sql_t stmt;   /* rayfall NULL: the empty query */
+  uint32_t *oids;   /* the columns' types as the client knows them; NULL:
+                       the result's own */
+  int16_t *formats; /* of the result's columns: none, one for all, or each */
+  int nformats;
+  bool ran;
+  ray_t *res; /* the result, once run */
+  int64_t pos; /* rows of it sent */
+} portal_t;
+
 typedef struct {
   int fd; /* -1: free slot */
   int state;
@@ -65,6 +89,11 @@ typedef struct {
   rpg_buf_t out;
   size_t sent;  /* bytes of `out` already written */
   bool closing; /* close once `out` is written */
+  prepared_t *stmts;
+  int nstmts;
+  portal_t *portals;
+  int nportals;
+  bool skip; /* an extended-protocol message failed: wait for Sync */
 } client_t;
 
 static client_t clients[MAX_CLIENTS];
@@ -140,7 +169,43 @@ static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
 
 /* ---- Clients ---- */
 
+static void stmt_free(prepared_t *st) {
+  free(st->name);
+  free(st->sql);
+  free(st->poids);
+  rpg_sql_free(&st->desc);
+}
+
+static void portal_free(portal_t *p) {
+  free(p->name);
+  free(p->oids);
+  free(p->formats);
+  rpg_sql_free(&p->stmt);
+  if (p->res != NULL)
+    ray_release(p->res);
+}
+
+static void drop_stmt(client_t *c, int i) {
+  stmt_free(&c->stmts[i]);
+  c->stmts[i] = c->stmts[--c->nstmts];
+}
+
+static void drop_portal(client_t *c, int i) {
+  portal_free(&c->portals[i]);
+  c->portals[i] = c->portals[--c->nportals];
+}
+
+static void drop_portals(client_t *c) {
+  while (c->nportals > 0)
+    drop_portal(c, 0);
+}
+
 static void client_close(client_t *c) {
+  drop_portals(c);
+  while (c->nstmts > 0)
+    drop_stmt(c, 0);
+  free(c->stmts);
+  free(c->portals);
   if (c->ipc >= 0)
     ray_ipc_close(c->ipc);
   close(c->fd);
@@ -219,12 +284,17 @@ static void on_startup(client_t *c, const rpg_startup_t *s) {
   }
 }
 
-/* One result table as RowDescription, DataRows and CommandComplete. */
-static void put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
+static int16_t format_of(const int16_t *formats, int n, int col) {
+  return n == 0 ? 0 : n == 1 ? formats[0] : col < n ? formats[col] : 0;
+}
+
+/* Whether `tbl` is the result `stmt` promised, of types PostgreSQL has;
+ * the client is told when it is not. */
+static bool check_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
   int ncols = stmt->ncols;
   if (tbl->type != RAY_TABLE || ray_table_ncols(tbl) != ncols || ncols > INT16_MAX) {
     rpg_put_error(&c->out, "ERROR", "XX000", "the result is not the table expected");
-    return;
+    return false;
   }
   for (int i = 0; i < ncols; i++) {
     ray_t *col = ray_table_col_idx(tbl, i);
@@ -235,33 +305,98 @@ static void put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
       rpg_put_error(&c->out, "ERROR", "0A000", msg);
       if (RAY_IS_ERR(col))
         ray_error_free(col);
-      return;
+      return false;
     }
   }
+  return true;
+}
 
-  size_t at = rpg_row_desc_begin(&c->out, (int16_t)ncols);
-  for (int i = 0; i < ncols; i++) {
-    uint32_t oid = rpg_type_oid(ray_table_col_idx(tbl, i)->type);
-    rpg_row_desc_field(&c->out, stmt->names[i], oid, rpg_type_len(oid), -1, 0);
-  }
+static void put_row_desc(client_t *c, const rpg_sql_t *stmt, const uint32_t *oids,
+                         const int16_t *formats, int nformats) {
+  size_t at = rpg_row_desc_begin(&c->out, (int16_t)stmt->ncols);
+  for (int i = 0; i < stmt->ncols; i++)
+    rpg_row_desc_field(&c->out, stmt->names[i], oids[i], rpg_type_len(oids[i]), -1,
+                       format_of(formats, nformats, i));
   rpg_msg_end(&c->out, at);
+}
 
-  int64_t nrows = ray_table_nrows(tbl);
-  for (int64_t r = 0; r < nrows; r++) {
-    at = rpg_data_row_begin(&c->out, (int16_t)ncols);
-    for (int i = 0; i < ncols; i++)
-      rpg_put_text(&c->out, ray_table_col_idx(tbl, i), r);
+/* Rows from..to-1 of a checked table as DataRows, each column as the type
+ * in `oids` (NULL: its own). false, the client told, when a column cannot
+ * be given as the type the client was told. */
+static bool put_rows(client_t *c, const rpg_sql_t *stmt, ray_t *tbl,
+                     const uint32_t *oids, const int16_t *formats, int nformats,
+                     int64_t from, int64_t to) {
+  int ncols = stmt->ncols;
+  for (int64_t r = from; r < to; r++) {
+    size_t start = c->out.len;
+    size_t at = rpg_data_row_begin(&c->out, (int16_t)ncols);
+    for (int i = 0; i < ncols; i++) {
+      ray_t *col = ray_table_col_idx(tbl, i);
+      uint32_t oid = oids ? oids[i] : rpg_type_oid(col->type);
+      if (rpg_put_value(&c->out, col, r, oid, format_of(formats, nformats, i)))
+        continue;
+      char msg[256];
+      snprintf(msg, sizeof msg, "column \"%s\" is not of the type described",
+               stmt->names[i]);
+      c->out.len = start;
+      rpg_put_error(&c->out, "ERROR", "XX000", msg);
+      return false;
+    }
     rpg_msg_end(&c->out, at);
   }
+  return true;
+}
 
+/* One result table as RowDescription, DataRows and CommandComplete. */
+static void put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
+  if (!check_table(c, stmt, tbl))
+    return;
+  uint32_t *oids = malloc(((size_t)stmt->ncols + 1) * sizeof *oids);
+  if (oids == NULL) {
+    c->out.oom = true;
+    return;
+  }
+  for (int i = 0; i < stmt->ncols; i++)
+    oids[i] = rpg_type_oid(ray_table_col_idx(tbl, i)->type);
+  put_row_desc(c, stmt, oids, NULL, 0);
+  free(oids);
+  int64_t nrows = ray_table_nrows(tbl);
+  put_rows(c, stmt, tbl, NULL, NULL, 0, 0, nrows);
   char tag[64];
   snprintf(tag, sizeof tag, "%s %" PRId64, stmt->tag, nrows);
   rpg_put_command_complete(&c->out, tag);
 }
 
+/* DEALLOCATE: forget the prepared statement named, or all. false, the
+ * client told, when there is none of the name. */
+static bool deallocate(client_t *c, const rpg_sql_t *stmt) {
+  if (stmt->ncols == 0) {
+    while (c->nstmts > 0)
+      drop_stmt(c, 0);
+    return true;
+  }
+  for (int i = 0; i < c->nstmts; i++) {
+    if (strcmp(c->stmts[i].name, stmt->names[0]) != 0)
+      continue;
+    drop_stmt(c, i);
+    return true;
+  }
+  char msg[256];
+  snprintf(msg, sizeof msg, "prepared statement \"%s\" does not exist",
+           stmt->names[0]);
+  rpg_put_error(&c->out, "ERROR", "26000", msg);
+  return false;
+}
+
 /* Evaluate one translated statement and answer it. false: it failed, and
  * the client has been told. */
 static bool run(client_t *c, const rpg_sql_t *stmt) {
+  if (stmt->kind == RPG_DEALLOCATE) {
+    if (!deallocate(c, stmt))
+      return false;
+    rpg_put_command_complete(&c->out, stmt->tag);
+    return true;
+  }
   ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
   ray_t *res = ray_ipc_send(c->ipc, src);
   ray_release(src);
@@ -317,15 +452,367 @@ static void on_query(client_t *c, const char *sql) {
   rpg_put_ready(&c->out, 'I');
 }
 
+/* ---- Extended protocol ---- */
+
+/* An error in an extended-protocol message: the rest are passed over until
+ * Sync. */
+static void ext_error(client_t *c, const char *sqlstate, const char *fmt, ...) {
+  char msg[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof msg, fmt, ap);
+  va_end(ap);
+  rpg_put_error(&c->out, "ERROR", sqlstate, msg);
+  c->skip = true;
+}
+
+static int find_stmt(const client_t *c, const char *name) {
+  for (int i = 0; i < c->nstmts; i++)
+    if (strcmp(c->stmts[i].name, name) == 0)
+      return i;
+  return -1;
+}
+
+static int find_portal(const client_t *c, const char *name) {
+  for (int i = 0; i < c->nportals; i++)
+    if (strcmp(c->portals[i].name, name) == 0)
+      return i;
+  return -1;
+}
+
+/* Read the schema for an extended-protocol message; false, the client
+ * told, when rayforce does not answer. */
+static bool ext_schema(client_t *c, rpg_schema_t *schema) {
+  ray_t *err = schema_fetch(c->ipc, schema);
+  if (err == NULL)
+    return true;
+  put_ray_error(c, err);
+  c->skip = true;
+  return false;
+}
+
+static void on_parse(client_t *c, const rpg_msg_t *m) {
+  rpg_parse_t p;
+  rpg_schema_t schema;
+  if (!rpg_read_parse(m, &p)) {
+    fatal(c, "08P01", "invalid Parse message");
+    return;
+  }
+  int old = find_stmt(c, p.name);
+  if (old >= 0 && p.name[0] != '\0') {
+    ext_error(c, "42P05", "prepared statement \"%s\" already exists", p.name);
+    return;
+  }
+  if (old >= 0)
+    drop_stmt(c, old);
+  if (!ext_schema(c, &schema))
+    return;
+
+  prepared_t st = {0};
+  bool ok = rpg_sql_describe(p.sql, &schema, &st.desc);
+  schema_free(&schema);
+  if (!ok)
+    ext_error(c, st.desc.sqlstate, "%s", st.desc.error);
+  else if (st.desc.next != 0)
+    ext_error(c, "42601",
+              "cannot insert multiple commands into a prepared statement");
+  st.nparams = st.desc.nparams > p.nparams ? st.desc.nparams : p.nparams;
+  st.name = strdup(p.name);
+  st.sql = strdup(p.sql);
+  st.poids = calloc((size_t)st.nparams + 1, sizeof *st.poids);
+  prepared_t *all = realloc(c->stmts, ((size_t)c->nstmts + 1) * sizeof *all);
+  if (all != NULL)
+    c->stmts = all;
+  if (c->skip || !st.name || !st.sql || !st.poids || !all) {
+    if (!c->skip)
+      c->out.oom = true;
+    stmt_free(&st);
+    return;
+  }
+  for (int i = 0; i < st.nparams; i++) {
+    uint32_t given = rpg_parse_oid(&p, i);
+    uint32_t told = i < st.desc.nparams ? rpg_type_oid(st.desc.ptypes[i]) : 0;
+    st.poids[i] = given ? given : told ? told : RPG_OID_TEXT;
+  }
+  c->stmts[c->nstmts++] = st;
+  rpg_put_parse_complete(&c->out);
+}
+
+static void on_bind(client_t *c, const rpg_msg_t *m) {
+  rpg_bind_t b;
+  if (!rpg_read_bind(m, &b)) {
+    fatal(c, "08P01", "invalid Bind message");
+    return;
+  }
+  int si = find_stmt(c, b.stmt);
+  if (si < 0) {
+    ext_error(c, "26000", "prepared statement \"%s\" does not exist", b.stmt);
+    return;
+  }
+  const prepared_t *st = &c->stmts[si];
+  if (b.nparams != st->nparams) {
+    ext_error(c, "08P01",
+              "bind message supplies %d parameters, but the prepared statement "
+              "requires %d",
+              b.nparams, st->nparams);
+    return;
+  }
+
+  /* The parameters as text, one after another in `texts`. */
+  rpg_buf_t texts = {0};
+  rpg_param_t *params = calloc((size_t)b.nparams + 1, sizeof *params);
+  size_t *at = calloc((size_t)b.nparams + 1, sizeof *at);
+  bool ok = params != NULL && at != NULL;
+  for (int i = 0; ok && i < b.nparams; i++) {
+    const uint8_t *data;
+    size_t len;
+    int16_t format = rpg_bind_param(&b, i, &data, &len);
+    params[i].type = rpg_oid_type(st->poids[i]);
+    at[i] = SIZE_MAX;
+    if (data == NULL)
+      continue;
+    at[i] = texts.len;
+    if (format == 0) {
+      rpg_put_bytes(&texts, data, len);
+    } else if (!rpg_binary_text(st->poids[i], data, len, &texts)) {
+      ext_error(c, "22P03", "incorrect binary data format in bind parameter %d",
+                i + 1);
+      ok = false;
+    }
+    rpg_put_u8(&texts, 0);
+  }
+  for (int i = 0; ok && i < b.nparams; i++)
+    params[i].text = at[i] == SIZE_MAX ? NULL : (const char *)texts.data + at[i];
+
+  portal_t po = {0};
+  rpg_schema_t schema = {0};
+  char *sql = NULL;
+  if (ok && !texts.oom) {
+    sql = rpg_sql_bind(st->sql, params, b.nparams, &po.stmt);
+    if (sql == NULL)
+      ext_error(c, po.stmt.sqlstate, "%s", po.stmt.error);
+    else if (ext_schema(c, &schema)) {
+      rpg_sql_free(&po.stmt);
+      if (!rpg_sql_translate(sql, &schema, &po.stmt))
+        ext_error(c, po.stmt.sqlstate, "%s", po.stmt.error);
+      schema_free(&schema);
+    }
+  }
+  free(sql);
+  free(params);
+  free(at);
+  bool oom = texts.oom || params == NULL || at == NULL;
+  rpg_buf_free(&texts);
+
+  int ncols = po.stmt.ncols;
+  po.name = strdup(b.portal);
+  po.nformats = b.nresults;
+  po.formats = calloc((size_t)b.nresults + 1, sizeof *po.formats);
+  if (st->described && !c->skip)
+    po.oids = calloc((size_t)ncols + 1, sizeof *po.oids);
+  int old = find_portal(c, b.portal);
+  if (old >= 0)
+    drop_portal(c, old);
+  portal_t *all = realloc(c->portals, ((size_t)c->nportals + 1) * sizeof *all);
+  if (all != NULL)
+    c->portals = all;
+  oom = oom || !po.name || !po.formats || !all || (st->described && !c->skip && !po.oids);
+  if (c->skip || oom) {
+    if (oom && !c->skip)
+      c->out.oom = true;
+    portal_free(&po);
+    return;
+  }
+  for (int i = 0; i < b.nresults; i++)
+    po.formats[i] = rpg_bind_result_format(&b, i);
+  for (int i = 0; po.oids != NULL && i < ncols; i++)
+    po.oids[i] = i < st->desc.ncols ? rpg_type_oid(st->desc.types[i]) : 0;
+  c->portals[c->nportals++] = po;
+  rpg_put_bind_complete(&c->out);
+}
+
+/* Run a portal's statement, once. false: it failed, and the client has
+ * been told. */
+static bool portal_run(client_t *c, portal_t *p) {
+  if (p->ran)
+    return true;
+  if (p->stmt.kind == RPG_DEALLOCATE) {
+    /* dropping a statement leaves the portals as they are */
+    p->ran = deallocate(c, &p->stmt);
+    c->skip = !p->ran;
+    return p->ran;
+  }
+  ray_t *src = ray_str(p->stmt.rayfall, strlen(p->stmt.rayfall));
+  ray_t *res = ray_ipc_send(c->ipc, src);
+  ray_release(src);
+  if (RAY_IS_ERR(res)) {
+    put_ray_error(c, res);
+    c->skip = true;
+    return false;
+  }
+  if (p->stmt.kind == RPG_ROWS && !check_table(c, &p->stmt, res)) {
+    ray_release(res);
+    c->skip = true;
+    return false;
+  }
+  p->res = res;
+  p->ran = true;
+  return true;
+}
+
+static void on_describe(client_t *c, const rpg_msg_t *m) {
+  rpg_target_t t;
+  if (!rpg_read_target(m, &t)) {
+    fatal(c, "08P01", "invalid Describe message");
+    return;
+  }
+  if (t.kind == 'S') {
+    int i = find_stmt(c, t.name);
+    if (i < 0) {
+      ext_error(c, "26000", "prepared statement \"%s\" does not exist", t.name);
+      return;
+    }
+    prepared_t *st = &c->stmts[i];
+    const rpg_sql_t *d = &st->desc;
+    bool rows = d->rayfall != NULL && d->kind == RPG_ROWS;
+    uint32_t *oids = calloc((size_t)d->ncols + 1, sizeof *oids);
+    if (oids == NULL) {
+      c->out.oom = true;
+      return;
+    }
+    for (int k = 0; rows && k < d->ncols; k++) {
+      oids[k] = rpg_type_oid(d->types[k]);
+      if (oids[k] == 0) {
+        ext_error(c, "42P18", "could not determine the data type of column \"%s\"",
+                  d->names[k]);
+        free(oids);
+        return;
+      }
+    }
+    rpg_put_param_desc(&c->out, st->poids, (int16_t)st->nparams);
+    if (rows)
+      put_row_desc(c, d, oids, NULL, 0);
+    else
+      rpg_put_no_data(&c->out);
+    st->described = true;
+    free(oids);
+    return;
+  }
+
+  int i = find_portal(c, t.name);
+  if (i < 0) {
+    ext_error(c, "34000", "portal \"%s\" does not exist", t.name);
+    return;
+  }
+  portal_t *p = &c->portals[i];
+  if (p->stmt.rayfall == NULL || p->stmt.kind != RPG_ROWS) {
+    rpg_put_no_data(&c->out);
+    return;
+  }
+  if (!portal_run(c, p))
+    return;
+  /* The client is told the result's own types now, whatever the statement
+   * was described as. */
+  uint32_t *oids = realloc(p->oids, ((size_t)p->stmt.ncols + 1) * sizeof *oids);
+  if (oids == NULL) {
+    c->out.oom = true;
+    return;
+  }
+  p->oids = oids;
+  for (int k = 0; k < p->stmt.ncols; k++)
+    oids[k] = rpg_type_oid(ray_table_col_idx(p->res, k)->type);
+  put_row_desc(c, &p->stmt, oids, p->formats, p->nformats);
+}
+
+static void on_execute(client_t *c, const rpg_msg_t *m) {
+  rpg_execute_t e;
+  if (!rpg_read_execute(m, &e)) {
+    fatal(c, "08P01", "invalid Execute message");
+    return;
+  }
+  int i = find_portal(c, e.portal);
+  if (i < 0) {
+    ext_error(c, "34000", "portal \"%s\" does not exist", e.portal);
+    return;
+  }
+  portal_t *p = &c->portals[i];
+  if (p->stmt.rayfall == NULL) {
+    rpg_put_empty_query(&c->out);
+    return;
+  }
+  if (!portal_run(c, p))
+    return;
+
+  char tag[64];
+  if (p->stmt.kind == RPG_ROWS) {
+    int64_t nrows = ray_table_nrows(p->res);
+    int64_t to = e.max_rows > 0 && nrows - p->pos > e.max_rows ? p->pos + e.max_rows
+                                                               : nrows;
+    if (!put_rows(c, &p->stmt, p->res, p->oids, p->formats, p->nformats, p->pos, to)) {
+      c->skip = true;
+      return;
+    }
+    p->pos = to;
+    if (to < nrows) {
+      rpg_put_portal_suspended(&c->out);
+      return;
+    }
+    snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag, nrows);
+  } else if (p->stmt.kind == RPG_COUNT && p->res != NULL) {
+    snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag,
+             p->res->type == -RAY_I64 ? p->res->i64 : 0);
+  } else {
+    snprintf(tag, sizeof tag, "%s", p->stmt.tag);
+  }
+  rpg_put_command_complete(&c->out, tag);
+}
+
+static void on_close(client_t *c, const rpg_msg_t *m) {
+  rpg_target_t t;
+  if (!rpg_read_target(m, &t)) {
+    fatal(c, "08P01", "invalid Close message");
+    return;
+  }
+  int i = t.kind == 'S' ? find_stmt(c, t.name) : find_portal(c, t.name);
+  if (i >= 0 && t.kind == 'S')
+    drop_stmt(c, i);
+  else if (i >= 0)
+    drop_portal(c, i);
+  rpg_put_close_complete(&c->out);
+}
+
+/* Portals live as long as a transaction, and each Sync ends one. */
+static void on_sync(client_t *c) {
+  c->skip = false;
+  drop_portals(c);
+  rpg_put_ready(&c->out, 'I');
+}
+
 static void on_msg(client_t *c, const rpg_msg_t *m) {
   const char *text = rpg_msg_cstr(m);
   if (m->type == 'X') {
     c->closing = true;
+  } else if (c->state == ST_READY && m->type == 'S') {
+    on_sync(c);
+  } else if (c->state == ST_READY && strchr("PBDECH", m->type) != NULL) {
+    if (c->skip || m->type == 'H')
+      return;
+    if (m->type == 'P')
+      on_parse(c, m);
+    else if (m->type == 'B')
+      on_bind(c, m);
+    else if (m->type == 'D')
+      on_describe(c, m);
+    else if (m->type == 'E')
+      on_execute(c, m);
+    else
+      on_close(c, m);
   } else if (c->state == ST_PASSWORD && m->type == 'p' && text != NULL) {
     int64_t h = login(c, text);
     if (h < 0)
       login_failed(c, h);
   } else if (c->state == ST_READY && m->type == 'Q' && text != NULL) {
+    drop_portals(c);
     on_query(c, text);
   } else {
     char msg[64];
