@@ -45,6 +45,8 @@ SELECT upper(sym) AS u, sum(CASE WHEN ok THEN qty ELSE 0 END), count(*) FROM tra
 # More than one table.
 SELECT 1, 'a', 2.5, 1 + 2, true
 SELECT t.id, s.name FROM trades t JOIN syms s ON s.sym = t.sym ORDER BY t.id
+SELECT t.id, s.name FROM trades t, syms s WHERE s.sym = t.sym AND t.qty > 100 AND s.lot > 0 ORDER BY t.id
+SELECT NULL, id FROM trades ORDER BY id LIMIT 2
 SELECT t.id, s.name, s.lot FROM trades t LEFT JOIN syms s ON t.sym = s.sym ORDER BY t.id
 SELECT s.sym, t.id FROM trades t RIGHT JOIN syms s ON t.sym = s.sym ORDER BY s.sym, t.id DESC
 SELECT coalesce(s.sym, 'ZZZ') AS a, coalesce(t.sym, 'ZZZ') AS b, t.qty, s.lot FROM trades t FULL JOIN syms s ON t.sym = s.sym AND t.qty = s.lot ORDER BY a, b

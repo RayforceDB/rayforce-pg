@@ -278,7 +278,7 @@ int main(void) {
   bad("SELECT md5(sym) FROM trades", "0A000", "function md5");
   bad("SELECT length(sym) FROM trades", "0A000", "function length");
   bad("SELECT upper(sym, sym) FROM trades", "0A000", "function upper");
-  bad("SELECT NULL FROM trades", "0A000", "NULL of no known type");
+  ok("SELECT NULL FROM trades", "(select {from: Trades _c0: \"\"})", "?column?");
   bad("SELECT sym FROM trades WHERE sym LIKE sym", "0A000", "not a constant");
   bad("SELECT qty::numeric FROM trades", "0A000", "this type");
   bad("SELECT day::text FROM trades", "0A000", "this conversion");
@@ -287,7 +287,9 @@ int main(void) {
   bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
       "a subquery in an expression");
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
-  bad("SELECT * FROM trades, dup", "0A000", "more than one item");
+  bad("SELECT * FROM trades, dup", "0A000", "CROSS JOIN");
+  bad("SELECT * FROM trades, dup, dup d2 WHERE trades.qty = dup.k", "0A000",
+      "more than two items");
   bad("SELECT * FROM trades JOIN dup ON true", "0A000", "no equality");
   bad("SELECT * FROM trades CROSS JOIN dup", "0A000", "CROSS JOIN");
   bad("SELECT * FROM trades a JOIN trades b USING (sym)", "0A000", "USING");

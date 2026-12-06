@@ -197,6 +197,23 @@ int main(void) {
          "notes\n");
   expect("SELECT (SELECT relname FROM pg_class) FROM pg_namespace",
          "ERROR 0A000 a subquery in an expression");
+  /* Two items in FROM joined by WHERE, and an outer join onto a table
+   * that is always empty, as pgjdbc lists tables. */
+  expect("SELECT NULL AS TABLE_CAT, n.nspname AS TABLE_SCHEM, c.relname, CASE "
+         "n.nspname ~ '^pg_' OR n.nspname = 'information_schema' WHEN true THEN "
+         "'SYSTEM TABLE' WHEN false THEN CASE c.relkind WHEN 'r' THEN 'TABLE' ELSE "
+         "NULL END ELSE NULL END AS TABLE_TYPE, d.description AS REMARKS, '' as "
+         "TYPE_CAT FROM pg_catalog.pg_namespace n, pg_catalog.pg_class c LEFT JOIN "
+         "pg_catalog.pg_description d ON (c.oid = d.objoid AND d.objsubid = 0 and "
+         "d.classoid = 'pg_class'::regclass) WHERE c.relnamespace = n.oid AND "
+         "c.relname LIKE '%' AND (false OR (c.relkind = 'r' AND n.nspname !~ '^pg_' "
+         "AND n.nspname <> 'information_schema')) ORDER BY TABLE_TYPE,TABLE_SCHEM,"
+         "relname",
+         "|public|Trades|TABLE||\n|public|notes|TABLE||\n");
+  expect("SELECT setting FROM pg_catalog.pg_settings WHERE name='max_index_keys'",
+         "32\n");
+  expect("SELECT relname FROM pg_class, pg_namespace",
+         "ERROR 0A000 CROSS JOIN");
   /* What psql asks to list the databases. */
   expect("SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), "
          "pg_catalog.pg_encoding_to_char(d.encoding), CASE d.datlocprovider WHEN 'b' "

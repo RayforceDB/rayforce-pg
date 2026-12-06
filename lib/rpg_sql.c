@@ -766,12 +766,12 @@ static void tr_null(tr_t *t, int8_t type) {
                      : type == RAY_TIME      ? "0Nt"
                      : type == RAY_TIMESTAMP ? "0Np"
                      : type == RAY_TIMESPAN  ? "0Nn"
-                     : is_text(type)         ? "\"\""
-                                             : NULL;
+                     : is_text(type) || type == 0 ? "\"\"" /* as PostgreSQL: text */
+                                                  : NULL;
   if (null != NULL)
     emit(t, null);
   else
-    unsupported(t, type ? "a NULL of this type" : "a NULL of no known type");
+    unsupported(t, "a NULL of this type");
 }
 
 /* An expression as owned Rayfall text, written as the current output would
@@ -2001,6 +2001,26 @@ static char *key_text(const col_t *c, int8_t other) {
 
 static void tr_from(tr_t *t, const PgQuery__Node *n);
 
+/* A FROM entry for an always empty table where it has no row to give: each
+ * of its columns is a NULL. */
+static void add_nulls(tr_t *t, const PgQuery__RangeVar *rv, const rpg_table_t *tb) {
+  source_t *s = t->failed ? NULL
+                          : add_source(t, rv->alias ? rv->alias->aliasname : tb->name);
+  if (s == NULL)
+    return;
+  s->cols = tb->cols;
+  s->refs = calloc((size_t)tb->ncols + 1, sizeof *s->refs);
+  for (int c = 0; s->refs != NULL && c < tb->ncols; c++) {
+    int8_t ty = tb->cols[c].type;
+    s->refs[c] = strdup(ty == RAY_I32 ? "0Ni" : ty == RAY_BOOL ? "false" : "\"\"");
+    if (s->refs[c] == NULL)
+      break;
+    s->ncols = c + 1;
+  }
+  if (s->ncols != tb->ncols)
+    fail(t, RPG_OOM, "out of memory");
+}
+
 static void tr_join(tr_t *t, const PgQuery__JoinExpr *j) {
   const char *fn = j->jointype == PG_QUERY__JOIN_TYPE__JOIN_INNER  ? "inner-join"
                    : j->jointype == PG_QUERY__JOIN_TYPE__JOIN_LEFT ||
@@ -2014,6 +2034,28 @@ static void tr_join(tr_t *t, const PgQuery__JoinExpr *j) {
                         : fn == NULL         ? "this join type"
                         : j->quals == NULL   ? "CROSS JOIN"
                                              : NULL;
+  if (refused != NULL && !j->is_natural && j->n_using_clause == 0 &&
+      j->quals == NULL && fn != NULL && j->alias == NULL)
+    refused = "CROSS JOIN";
+  /* An outer join onto an always empty table is the other side alone, the
+   * table's columns NULL beside it whatever the condition. */
+  const PgQuery__Node *kept = NULL, *none = NULL;
+  if (j->jointype == PG_QUERY__JOIN_TYPE__JOIN_LEFT && from_empty(t, j->rarg))
+    kept = j->larg, none = j->rarg;
+  else if (j->jointype == PG_QUERY__JOIN_TYPE__JOIN_RIGHT && from_empty(t, j->larg))
+    kept = j->rarg, none = j->larg;
+  if (kept != NULL && !j->is_natural && j->n_using_clause == 0 && j->alias == NULL &&
+      none->node_case == PG_QUERY__NODE__NODE_RANGE_VAR &&
+      (none->range_var->alias == NULL || none->range_var->alias->n_colnames == 0)) {
+    bool ambiguous;
+    const rpg_table_t *tb = table_named(t, none->range_var, &ambiguous);
+    if (none == j->larg)
+      add_nulls(t, none->range_var, tb);
+    tr_from(t, kept);
+    if (none == j->rarg)
+      add_nulls(t, none->range_var, tb);
+    return;
+  }
   if (refused != NULL) {
     unsupported(t, refused);
     return;
@@ -2203,8 +2245,9 @@ static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
       : s->op != PG_QUERY__SET_OPERATION__SETOP_NONE          ? "a set operation"
       : s->limit_option == PG_QUERY__LIMIT_OPTION__LIMIT_OPTION_WITH_TIES
           ? "WITH TIES"
-      : s->n_from_clause > 1 ? "more than one item in FROM"
-                             : NULL;
+      : s->n_from_clause > 2 ? "more than two items in FROM"
+      : s->n_from_clause == 2 && s->where_clause == NULL ? "CROSS JOIN"
+                                                         : NULL;
   if (refused != NULL) {
     unsupported(t, refused);
     return;
@@ -2222,13 +2265,23 @@ static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
 
   /* With no FROM the expressions are evaluated once: over a table of one
    * row. */
-  if (s->n_from_clause > 0)
+  if (s->n_from_clause == 2) {
+    /* FROM a, b WHERE ... is a JOIN b ON ...: the equalities between
+     * their columns are its keys. */
+    PgQuery__JoinExpr j = PG_QUERY__JOIN_EXPR__INIT;
+    j.jointype = PG_QUERY__JOIN_TYPE__JOIN_INNER;
+    j.larg = s->from_clause[0];
+    j.rarg = s->from_clause[1];
+    j.quals = s->where_clause;
+    tr_join(t, &j);
+  } else if (s->n_from_clause > 0) {
     tr_from(t, s->from_clause[0]);
-  else
+  } else {
     emit(t, "(table [_] (list [0]))");
+  }
   from = swap_out(t, (rpg_buf_t){0});
 
-  if (s->where_clause != NULL) {
+  if (s->where_clause != NULL && s->n_from_clause != 2) {
     emit(t, " where: ");
     tr_expr(t, s->where_clause, RAY_BOOL);
   }

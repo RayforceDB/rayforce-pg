@@ -96,6 +96,7 @@ const rpg_table_t rpg_catalog_tables[] = {
      "information_schema", false},
     {"schemata", COLS({"catalog_name", S}, {"schema_name", S}, {"schema_owner", S}),
      "information_schema", false},
+    {"pg_settings", COLS({"name", S}, {"setting", S}), "pg_catalog", false},
     /* What rayforce has none of. */
     EMPTY("pg_attrdef", {"oid", I}, {"adrelid", I}, {"adnum", I}, {"adbin", S}),
     EMPTY("pg_collation", {"oid", I}, {"collname", S}, {"collnamespace", I}),
@@ -119,7 +120,7 @@ const rpg_table_t rpg_catalog_tables[] = {
 };
 enum {
   PG_NAMESPACE, PG_CLASS, PG_ATTRIBUTE, PG_TYPE, PG_AM, PG_DATABASE, PG_ROLES,
-  PG_TABLES, IS_TABLES, IS_COLUMNS, IS_SCHEMATA, NFILLED
+  PG_TABLES, IS_TABLES, IS_COLUMNS, IS_SCHEMATA, PG_SETTINGS, NFILLED
 };
 #define NTABLES ((int)(sizeof rpg_catalog_tables / sizeof *rpg_catalog_tables))
 const int rpg_catalog_ntables = NTABLES;
@@ -187,6 +188,8 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
   row(b, PG_DATABASE, DATABASE, DATABASE_NAME, ROLE, 6, "c", false, true, "C", "C",
       "", "", "");
   row(b, PG_ROLES, ROLE, ROLE_NAME, true, true);
+  row(b, PG_SETTINGS, "max_index_keys", "32");
+  row(b, PG_SETTINGS, "server_version", "17.0");
   for (int i = 0; i < NTYPES; i++)
     row(b, PG_TYPE, (int)types[i].oid, types[i].name, NS_CATALOG, ROLE,
         (int)rpg_type_len(types[i].oid), types[i].oid == RPG_OID_UNKNOWN ? "p" : "b",
