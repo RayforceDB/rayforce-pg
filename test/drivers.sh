@@ -2,7 +2,7 @@
 # Real drivers: each test/drivers/* program -> rayforce-pg -> rayforce.
 #   test/drivers.sh RAYFORCE RAYFORCE_PG
 # A driver that is not installed is skipped, unless DRIVERS names it:
-# DRIVERS="psycopg jdbc" fails when either is missing. JDBC_JAR is the
+# DRIVERS="psycopg jdbc pgx" fails when one is missing. JDBC_JAR is the
 # pgjdbc jar.
 set -eu
 
@@ -36,4 +36,12 @@ if [ -f "${JDBC_JAR:-}" ] && command -v java >/dev/null 2>&1; then
 else
   case " ${DRIVERS:-} " in *" jdbc "*) echo "drivers: java or the pgjdbc jar is missing" >&2; exit 1 ;; esac
   echo "drivers: jdbc skipped"
+fi
+
+if command -v go >/dev/null 2>&1; then
+  (cd "$dir/drivers/pgx" && PGSSLMODE=disable go run . 2>/dev/null)
+  echo "drivers: pgx ok"
+else
+  case " ${DRIVERS:-} " in *" pgx "*) echo "drivers: go is not installed" >&2; exit 1 ;; esac
+  echo "drivers: pgx skipped"
 fi
