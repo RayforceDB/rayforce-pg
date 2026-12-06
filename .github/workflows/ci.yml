@@ -19,11 +19,11 @@ jobs:
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential clang postgresql
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang postgresql libssl-dev pkg-config
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install postgresql@17 && echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
+        run: brew install postgresql@17 openssl@3 pkgconf && echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
 
       - name: Unit tests
         run: make test CC=clang
