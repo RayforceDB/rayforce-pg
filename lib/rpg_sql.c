@@ -65,10 +65,45 @@ typedef struct {
   int naggs;
 } group_t;
 
+/* One entry of FROM, as the expressions of the query see it. */
+typedef struct {
+  const char *name;         /* its alias, else the table's name, else NULL */
+  const rpg_column_t *cols; /* the columns, as the query names them */
+  rpg_column_t *own;        /* cols, when they are the entry's to free */
+  char **refs;              /* each column's name in Rayfall; NULL: cols' */
+  int ncols;
+  int id; /* unique in the statement */
+} source_t;
+
+/* A column an expression names. */
+typedef struct {
+  const char *name;
+  const char *ref; /* what to write in Rayfall */
+  int8_t type;
+} col_t;
+
+typedef struct {
+  char **names;
+  char **exprs; /* the Rayfall text of each output */
+  int8_t *types;
+  int n;
+  int nexprs;
+} outs_t;
+
+typedef struct {
+  const char *name;
+  char *text; /* the query in Rayfall; its columns are _c0, _c1, ... */
+  outs_t outs;
+} cte_t;
+
 typedef struct {
   const rpg_schema_t *schema;
-  const rpg_table_t *table; /* the FROM table */
-  const char *alias;        /* its alias, or NULL */
+  const rpg_table_t *table; /* the table INSERT, UPDATE or DELETE changes */
+  source_t *srcs;           /* the FROM entries of the query being read */
+  int nsrcs;
+  cte_t *ctes; /* the WITH queries in sight, the innermost last */
+  int nctes;
+  int ids; /* source and join ids given so far */
   group_t *grp;
   rpg_buf_t out;
   rpg_sql_t *res;
@@ -177,13 +212,37 @@ static int find_name(const char *name, const void *first, int n,
   return found;
 }
 
-static const rpg_column_t *find_column(tr_t *t, const char *name) {
-  int i = find_name(name, t->table->cols, t->table->ncols, sizeof(rpg_column_t));
-  if (i == -1)
-    fail(t, RPG_NO_COLUMN, "column \"%s\" does not exist", name);
-  else if (i == -2)
-    fail(t, RPG_AMBIGUOUS, "column reference \"%s\" is ambiguous", name);
-  return i < 0 ? NULL : &t->table->cols[i];
+static bool same_name(const char *want, const char *have) {
+  return strcmp(want, have) == 0 ||
+         (name_is_folded(want) && strcasecmp(want, have) == 0);
+}
+
+static const char *ref_of(const source_t *s, int c) {
+  return s->refs ? s->refs[c] : s->cols[c].name;
+}
+
+enum { COL_ABSENT = -1, COL_AMBIGUOUS = -2, COL_NO_TABLE = -3 };
+
+/* Find column `name`, of the entry named `q` when q is given, among entries
+ * lo..hi-1: the entry's index, or one of the codes above. */
+static int lookup(const tr_t *t, int lo, int hi, const char *q,
+                  const char *name, col_t *out) {
+  int found = COL_ABSENT;
+  bool table = q == NULL;
+  for (int i = lo; i < hi; i++) {
+    const source_t *s = &t->srcs[i];
+    if (q != NULL && (s->name == NULL || !same_name(q, s->name)))
+      continue;
+    table = true;
+    int c = find_name(name, s->cols, s->ncols, sizeof *s->cols);
+    if (c == -2 || (c >= 0 && found >= 0))
+      return COL_AMBIGUOUS;
+    if (c >= 0) {
+      found = i;
+      *out = (col_t){s->cols[c].name, ref_of(s, c), s->cols[c].type};
+    }
+  }
+  return table ? found : COL_NO_TABLE;
 }
 
 /* The message a Node wraps: its short name is the construct's name. */
@@ -200,23 +259,28 @@ static const char *string_of(const PgQuery__Node *n) {
 }
 
 /* The column a ColumnRef names: `col`, or `tbl.col` for the FROM table. */
-static const rpg_column_t *column_of(tr_t *t, const PgQuery__ColumnRef *c) {
-  const char *col = c->n_fields ? string_of(c->fields[c->n_fields - 1]) : NULL;
-  if (col == NULL || c->n_fields > 2) {
-    unsupported(t, "this column reference");
-    return NULL;
+/* The table qualifier, NULL for none, and the column a reference names. */
+static bool ref_names(const PgQuery__ColumnRef *c, const char **q,
+                      const char **name) {
+  *name = c->n_fields ? string_of(c->fields[c->n_fields - 1]) : NULL;
+  *q = c->n_fields == 2 ? string_of(c->fields[0]) : NULL;
+  return *name != NULL && c->n_fields <= 2 && (c->n_fields == 1 || *q != NULL);
+}
+
+static bool column_of(tr_t *t, const PgQuery__ColumnRef *c, col_t *out) {
+  const char *q, *name;
+  if (!ref_names(c, &q, &name))
+    return unsupported(t, "this column reference");
+  switch (lookup(t, 0, t->nsrcs, q, name, out)) {
+  case COL_ABSENT:
+    return fail(t, RPG_NO_COLUMN, "column \"%s\" does not exist", name);
+  case COL_AMBIGUOUS:
+    return fail(t, RPG_AMBIGUOUS, "column reference \"%s\" is ambiguous", name);
+  case COL_NO_TABLE:
+    return fail(t, RPG_NO_TABLE, "missing FROM-clause entry for table \"%s\"", q);
+  default:
+    return true;
   }
-  if (c->n_fields == 2) {
-    const char *q = string_of(c->fields[0]);
-    const char *want = t->alias ? t->alias : t->table->name;
-    if (q == NULL || (strcmp(q, want) != 0 &&
-                      !(name_is_folded(q) && strcasecmp(q, want) == 0))) {
-      fail(t, RPG_NO_TABLE, "missing FROM-clause entry for table \"%s\"",
-           q ? q : "");
-      return NULL;
-    }
-  }
-  return find_column(t, col);
 }
 
 static bool is_int(int8_t type) {
@@ -366,12 +430,12 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     }
   }
   case PG_QUERY__NODE__NODE_COLUMN_REF: {
-    const PgQuery__ColumnRef *c = n->column_ref;
-    const char *name = c->n_fields ? string_of(c->fields[c->n_fields - 1]) : NULL;
-    int i = name ? find_name(name, t->table->cols, t->table->ncols,
-                             sizeof(rpg_column_t))
-                 : -1;
-    return i < 0 ? 0 : t->table->cols[i].type;
+    const char *q, *name;
+    col_t c;
+    return ref_names(n->column_ref, &q, &name) &&
+                   lookup(t, 0, t->nsrcs, q, name, &c) >= 0
+               ? c.type
+               : 0;
   }
   case PG_QUERY__NODE__NODE_A_EXPR: {
     const PgQuery__AExpr *e = n->a_expr;
@@ -981,7 +1045,8 @@ static void tr_agg(tr_t *t, const PgQuery__FuncCall *f, const char *name) {
     unsupported(t, f->over ? "a window function" : "this aggregate form");
     return;
   }
-  if (f->agg_star ? strcmp(name, "count") != 0 || t->table->ncols == 0
+  if (f->agg_star ? strcmp(name, "count") != 0 ||
+                        (t->nsrcs > 0 && t->srcs[0].ncols == 0)
                   : f->n_args != 1) {
     fail(t, RPG_UNSUPPORTED, "%s with these arguments is not supported", name);
     return;
@@ -993,7 +1058,7 @@ static void tr_agg(tr_t *t, const PgQuery__FuncCall *f, const char *name) {
   emit(t, name);
   emit(t, f->agg_distinct ? " (distinct " : " ");
   if (f->agg_star)
-    emit(t, t->table->cols[0].name);
+    emit(t, t->nsrcs > 0 ? ref_of(&t->srcs[0], 0) : "_");
   else
     tr_expr(t, f->args[0], 0);
   emit(t, f->agg_distinct ? "))" : ")");
@@ -1039,12 +1104,12 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     }
     free(text);
     if (n->node_case == PG_QUERY__NODE__NODE_COLUMN_REF) {
-      const rpg_column_t *c = column_of(t, n->column_ref);
-      if (c != NULL)
+      col_t c;
+      if (column_of(t, n->column_ref, &c))
         fail(t, RPG_GROUPING,
              "column \"%s\" must appear in the GROUP BY clause or be used in "
              "an aggregate function",
-             c->name);
+             c.name);
       return;
     }
   }
@@ -1123,9 +1188,9 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     tr_const(t, n->a_const, hint);
     break;
   case PG_QUERY__NODE__NODE_COLUMN_REF: {
-    const rpg_column_t *c = column_of(t, n->column_ref);
-    if (c != NULL)
-      emit(t, c->name);
+    col_t c;
+    if (column_of(t, n->column_ref, &c))
+      emit(t, c.ref);
     break;
   }
   case PG_QUERY__NODE__NODE_A_EXPR:
@@ -1158,17 +1223,10 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
 
 /* The output columns of a SELECT: Rayfall keys _c0.._cN, since SQL allows
  * two outputs of one name and outputs with no name, and a dict does not. */
-typedef struct {
-  char **names;
-  char **exprs; /* the Rayfall text of each output */
-  int n;
-  int nexprs;
-} outs_t;
-
 /* Write output column `name`: its key, then the expression `write` gives
  * (a column name when n is NULL). */
 static bool outs_add(tr_t *t, outs_t *o, const char *name,
-                     const PgQuery__Node *n, const char *column) {
+                     const PgQuery__Node *n, const col_t *column) {
   char key[24];
   snprintf(key, sizeof key, " _c%d: ", o->n);
   emit(t, key);
@@ -1176,14 +1234,26 @@ static bool outs_add(tr_t *t, outs_t *o, const char *name,
   if (n != NULL)
     tr_expr(t, n, 0);
   else
-    emit(t, column);
+    emit(t, column->ref);
   if (t->failed)
     return false;
-  if (t->out.oom || !push(&o->names, &o->n, strdup(name)) ||
+  int8_t *types = realloc(o->types, ((size_t)o->n + 1) * sizeof *types);
+  if (types != NULL) {
+    o->types = types;
+    types[o->n] = n ? type_of(t, n) : column->type;
+  }
+  if (types == NULL || t->out.oom || !push(&o->names, &o->n, strdup(name)) ||
       !push(&o->exprs, &o->nexprs,
             strndup((char *)t->out.data + at, t->out.len - at)))
     return fail(t, RPG_OOM, "out of memory");
   return true;
+}
+
+static void outs_free(outs_t *o) {
+  free_strings(o->names, o->n);
+  free_strings(o->exprs, o->nexprs);
+  free(o->types);
+  memset(o, 0, sizeof *o);
 }
 
 /* The name PostgreSQL gives an output column with no alias. */
@@ -1191,8 +1261,8 @@ static const char *out_name(tr_t *t, const PgQuery__Node *n) {
   const char *name = NULL;
   switch (n->node_case) {
   case PG_QUERY__NODE__NODE_COLUMN_REF: {
-    const rpg_column_t *c = column_of(t, n->column_ref);
-    return c ? c->name : NULL;
+    col_t c;
+    return column_of(t, n->column_ref, &c) ? c.name : NULL;
   }
   case PG_QUERY__NODE__NODE_FUNC_CALL:
     return func_name(n->func_call);
@@ -1242,20 +1312,36 @@ static void tr_targets(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
             ? r->val->column_ref
             : NULL;
 
-    /* `*` and `tbl.*`: every column of the table. */
+    /* `*` and `tbl.*`: every column of every entry, or of the one named. */
     if (ref != NULL && ref->fields[ref->n_fields - 1]->node_case ==
                            PG_QUERY__NODE__NODE_A_STAR) {
-      if (ref->n_fields > 1) {
-        unsupported(t, "a qualified *");
+      const char *q = ref->n_fields == 2 ? string_of(ref->fields[0]) : NULL;
+      bool any = false;
+      if (ref->n_fields > 2 || (ref->n_fields == 2 && q == NULL)) {
+        unsupported(t, "this column reference");
         return;
       }
       if (t->grp != NULL) {
         unsupported(t, "* in a grouped query");
         return;
       }
-      for (int c = 0; c < t->table->ncols; c++)
-        if (!outs_add(t, o, t->table->cols[c].name, NULL, t->table->cols[c].name))
-          return;
+      for (int i = 0; i < t->nsrcs; i++) {
+        const source_t *src = &t->srcs[i];
+        if (q != NULL && (src->name == NULL || !same_name(q, src->name)))
+          continue;
+        any = true;
+        for (int c = 0; c < src->ncols; c++) {
+          col_t col = {src->cols[c].name, ref_of(src, c), src->cols[c].type};
+          if (!outs_add(t, o, col.name, NULL, &col))
+            return;
+        }
+      }
+      if (!any && q != NULL)
+        fail(t, RPG_NO_TABLE, "missing FROM-clause entry for table \"%s\"", q);
+      else if (!any)
+        fail(t, RPG_SYNTAX, "SELECT * with no tables specified is not valid");
+      if (t->failed)
+        return;
       continue;
     }
 
@@ -1288,7 +1374,7 @@ static void tr_sort(tr_t *t, const PgQuery__SelectStmt *s, const outs_t *o,
     }
 
     int out = -1;
-    const rpg_column_t *col = NULL;
+    col_t col = {0};
     const PgQuery__Node *n = by->node;
     if (n->node_case == PG_QUERY__NODE__NODE_A_CONST &&
         n->a_const->val_case == PG_QUERY__A__CONST__VAL_IVAL) {
@@ -1323,7 +1409,7 @@ static void tr_sort(tr_t *t, const PgQuery__SelectStmt *s, const outs_t *o,
       }
       free(text);
       if (out < 0 && ref != NULL && rows) {
-        if ((col = column_of(t, ref)) == NULL)
+        if (!column_of(t, ref, &col))
           return;
       } else if (out < 0) {
         unsupported(t, "ORDER BY an expression that is not in the select list");
@@ -1332,8 +1418,8 @@ static void tr_sort(tr_t *t, const PgQuery__SelectStmt *s, const outs_t *o,
     }
 
     emit(t, desc ? " desc: " : " asc: ");
-    if (col != NULL) {
-      emit(t, col->name);
+    if (col.ref != NULL) {
+      emit(t, col.ref);
     } else {
       char key[24];
       snprintf(key, sizeof key, "_c%d", out);
@@ -1354,17 +1440,290 @@ static bool limit_of(tr_t *t, const PgQuery__Node *n, const char *what,
   return true;
 }
 
-/* Make the table a statement names the one its expressions read. */
-static bool use_table(tr_t *t, const PgQuery__RangeVar *rv) {
-  int i = find_name(rv->relname, t->schema->tables, t->schema->ntables,
+static void scope_free(tr_t *t) {
+  for (int i = 0; i < t->nsrcs; i++) {
+    source_t *s = &t->srcs[i];
+    for (int c = 0; c < s->ncols; c++) {
+      if (s->refs != NULL)
+        free(s->refs[c]);
+      if (s->own != NULL)
+        free((char *)s->own[c].name);
+    }
+    free(s->refs);
+    free(s->own);
+  }
+  free(t->srcs);
+  t->srcs = NULL;
+  t->nsrcs = 0;
+}
+
+static source_t *add_source(tr_t *t, const char *name) {
+  source_t *p = realloc(t->srcs, ((size_t)t->nsrcs + 1) * sizeof *p);
+  if (p == NULL) {
+    fail(t, RPG_OOM, "out of memory");
+    return NULL;
+  }
+  t->srcs = p;
+  p[t->nsrcs] = (source_t){.name = name, .id = t->ids++};
+  return &p[t->nsrcs++];
+}
+
+/* A FROM entry whose columns are a query's outputs, _c0, _c1, ... */
+static void add_query_source(tr_t *t, const char *name, const outs_t *o) {
+  source_t *s = add_source(t, name);
+  if (s == NULL)
+    return;
+  s->own = calloc((size_t)o->n + 1, sizeof *s->own);
+  s->refs = calloc((size_t)o->n + 1, sizeof *s->refs);
+  s->cols = s->own;
+  for (int c = 0; s->own != NULL && s->refs != NULL && c < o->n; c++) {
+    char ref[24];
+    snprintf(ref, sizeof ref, "_c%d", c);
+    s->own[c] = (rpg_column_t){strdup(o->names[c]), o->types[c]};
+    s->refs[c] = strdup(ref);
+    s->ncols = c + 1;
+    if (s->own[c].name == NULL || s->refs[c] == NULL)
+      break;
+  }
+  if (s->ncols != o->n || s->own == NULL || s->refs == NULL)
+    fail(t, RPG_OOM, "out of memory");
+}
+
+static const rpg_table_t *find_table(tr_t *t, const char *name) {
+  int i = find_name(name, t->schema->tables, t->schema->ntables,
                     sizeof(rpg_table_t));
   if (i == -1)
-    return fail(t, RPG_NO_TABLE, "relation \"%s\" does not exist", rv->relname);
-  if (i == -2)
-    return fail(t, RPG_AMBIGUOUS, "relation \"%s\" is ambiguous", rv->relname);
-  t->table = &t->schema->tables[i];
-  t->alias = rv->alias ? rv->alias->aliasname : NULL;
+    fail(t, RPG_NO_TABLE, "relation \"%s\" does not exist", name);
+  else if (i == -2)
+    fail(t, RPG_AMBIGUOUS, "relation \"%s\" is ambiguous", name);
+  return i < 0 ? NULL : &t->schema->tables[i];
+}
+
+/* Make the table a statement changes the one its expressions read. */
+static bool use_table(tr_t *t, const PgQuery__RangeVar *rv) {
+  const rpg_table_t *tb = find_table(t, rv->relname);
+  source_t *s = tb ? add_source(t, rv->alias ? rv->alias->aliasname : tb->name)
+                   : NULL;
+  if (s == NULL)
+    return false;
+  s->cols = tb->cols;
+  s->ncols = tb->ncols;
+  t->table = tb;
   return true;
+}
+
+static void tr_query(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o);
+
+/* One side of a join: its rows under names no other side has, with the
+ * join's keys beside them. */
+static void emit_side(tr_t *t, rpg_buf_t *text, int lo, int hi, int join,
+                      char **keys, int nkeys) {
+  char name[32];
+  emit(t, "(select {from: ");
+  emit_buf(t, text);
+  for (int k = 0; k < nkeys; k++) {
+    snprintf(name, sizeof name, " _j%d_%d: ", join, k);
+    EMIT(t, name, keys[k]);
+  }
+  for (int i = lo; i < hi && !t->failed; i++) {
+    source_t *s = &t->srcs[i];
+    char **refs = calloc((size_t)s->ncols + 1, sizeof *refs);
+    for (int c = 0; refs != NULL && c < s->ncols; c++) {
+      snprintf(name, sizeof name, "_s%d_%d", s->id, c);
+      EMIT(t, " ", name, ": ", ref_of(s, c));
+      if ((refs[c] = strdup(name)) == NULL)
+        fail(t, RPG_OOM, "out of memory");
+    }
+    if (refs == NULL) {
+      fail(t, RPG_OOM, "out of memory");
+      break;
+    }
+    for (int c = 0; s->refs != NULL && c < s->ncols; c++)
+      free(s->refs[c]);
+    free(s->refs);
+    s->refs = refs;
+  }
+  emit(t, "})");
+}
+
+/* A join key as both sides can compare it. */
+static char *key_text(const col_t *c, int8_t other) {
+  bool number = is_int(c->type) || is_float(c->type);
+  int8_t to = c->type == other                           ? c->type
+              : is_int(c->type) && is_int(other)         ? RAY_I64
+              : number && (is_int(other) || is_float(other)) ? RAY_F64
+              : is_text(c->type) && is_text(other)       ? RAY_STR
+                                                         : c->type;
+  size_t cap = strlen(c->ref) + 16;
+  char *text = malloc(cap);
+  if (text != NULL && to != c->type)
+    snprintf(text, cap, "(as %s %s)", type_symbol(to), c->ref);
+  else if (text != NULL)
+    strcpy(text, c->ref);
+  return text;
+}
+
+static void tr_from(tr_t *t, const PgQuery__Node *n);
+
+static void tr_join(tr_t *t, const PgQuery__JoinExpr *j) {
+  const char *fn = j->jointype == PG_QUERY__JOIN_TYPE__JOIN_INNER  ? "inner-join"
+                   : j->jointype == PG_QUERY__JOIN_TYPE__JOIN_LEFT ||
+                             j->jointype == PG_QUERY__JOIN_TYPE__JOIN_RIGHT
+                       ? "left-join"
+                   : j->jointype == PG_QUERY__JOIN_TYPE__JOIN_FULL ? "full-join"
+                                                                   : NULL;
+  const char *refused = j->is_natural        ? "NATURAL JOIN"
+                        : j->n_using_clause  ? "JOIN ... USING"
+                        : j->alias           ? "an alias of a join"
+                        : fn == NULL         ? "this join type"
+                        : j->quals == NULL   ? "CROSS JOIN"
+                                             : NULL;
+  if (refused != NULL) {
+    unsupported(t, refused);
+    return;
+  }
+
+  int join = t->ids++;
+  int l0 = t->nsrcs;
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  tr_from(t, j->larg);
+  rpg_buf_t left = swap_out(t, (rpg_buf_t){0});
+  int l1 = t->nsrcs;
+  tr_from(t, j->rarg);
+  rpg_buf_t right = swap_out(t, saved);
+  int r1 = t->nsrcs;
+
+  /* The condition is taken apart at its ANDs: an equality of a column of
+   * each side is a key, the rest filters the joined rows. */
+  bool conj = j->quals->node_case == PG_QUERY__NODE__NODE_BOOL_EXPR &&
+              j->quals->bool_expr->boolop == PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR;
+  PgQuery__Node *const *terms = conj ? j->quals->bool_expr->args : &j->quals;
+  size_t nterms = conj ? j->quals->bool_expr->n_args : 1;
+  char **lkeys = NULL, **rkeys = NULL;
+  int nl = 0, nr = 0;
+  bool *rest = calloc(nterms, sizeof *rest);
+  size_t nrest = 0;
+  if (rest == NULL)
+    fail(t, RPG_OOM, "out of memory");
+  for (size_t i = 0; i < nterms && !t->failed; i++) {
+    const PgQuery__AExpr *e =
+        terms[i]->node_case == PG_QUERY__NODE__NODE_A_EXPR ? terms[i]->a_expr : NULL;
+    const char *op = e && e->n_name == 1 ? string_of(e->name[0]) : NULL;
+    const char *q, *name;
+    col_t a, b;
+    int sa = -1, sb = -1;
+    if (e != NULL && e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_OP && op != NULL &&
+        strcmp(op, "=") == 0 && e->lexpr != NULL &&
+        e->lexpr->node_case == PG_QUERY__NODE__NODE_COLUMN_REF &&
+        e->rexpr->node_case == PG_QUERY__NODE__NODE_COLUMN_REF) {
+      if (ref_names(e->lexpr->column_ref, &q, &name))
+        sa = lookup(t, l0, r1, q, name, &a);
+      if (ref_names(e->rexpr->column_ref, &q, &name))
+        sb = lookup(t, l0, r1, q, name, &b);
+    }
+    if (sa < 0 || sb < 0 || (sa < l1) == (sb < l1)) {
+      rest[i] = true;
+      nrest++;
+      continue;
+    }
+    const col_t *l = sa < l1 ? &a : &b, *r = sa < l1 ? &b : &a;
+    if (!push(&lkeys, &nl, key_text(l, r->type)) ||
+        !push(&rkeys, &nr, key_text(r, l->type)))
+      fail(t, RPG_OOM, "out of memory");
+  }
+
+  if (!t->failed) {
+    char key[32];
+    bool swap = j->jointype == PG_QUERY__JOIN_TYPE__JOIN_RIGHT;
+    if (nrest > 0)
+      emit(t, "(select {from: ");
+    EMIT(t, "(", fn, " [");
+    for (int k = 0; k < nl; k++) {
+      snprintf(key, sizeof key, "%s_j%d_%d", k ? " " : "", join, k);
+      emit(t, key);
+    }
+    emit(t, "] ");
+    if (swap)
+      emit_side(t, &right, l1, r1, join, rkeys, nr);
+    else
+      emit_side(t, &left, l0, l1, join, lkeys, nl);
+    emit(t, " ");
+    if (swap)
+      emit_side(t, &left, l0, l1, join, lkeys, nl);
+    else
+      emit_side(t, &right, l1, r1, join, rkeys, nr);
+    emit(t, ")");
+    if (nrest > 0) {
+      emit(t, nrest > 1 ? " where: (and" : " where:");
+      for (size_t i = 0; i < nterms; i++) {
+        if (!rest[i])
+          continue;
+        emit(t, " ");
+        tr_expr(t, terms[i], RAY_BOOL);
+      }
+      emit(t, nrest > 1 ? ")})" : "})");
+    }
+    if (nl == 0)
+      unsupported(t, "a join with no equality between columns of its sides");
+    else if (nrest > 0 && j->jointype != PG_QUERY__JOIN_TYPE__JOIN_INNER)
+      unsupported(t, "an outer join on anything but equalities of columns");
+  }
+
+  rpg_buf_free(&left);
+  rpg_buf_free(&right);
+  free_strings(lkeys, nl);
+  free_strings(rkeys, nr);
+  free(rest);
+}
+
+/* Write a FROM item as the table it is, and add its entries to the scope. */
+static void tr_from(tr_t *t, const PgQuery__Node *n) {
+  if (t->failed)
+    return;
+  switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_RANGE_VAR: {
+    const PgQuery__RangeVar *rv = n->range_var;
+    const char *alias = rv->alias ? rv->alias->aliasname : NULL;
+    if (rv->alias != NULL && rv->alias->n_colnames > 0) {
+      unsupported(t, "column aliases in FROM");
+      return;
+    }
+    for (int i = t->nctes; i-- > 0;) {
+      if (strcmp(t->ctes[i].name, rv->relname) != 0)
+        continue;
+      emit(t, t->ctes[i].text);
+      add_query_source(t, alias ? alias : t->ctes[i].name, &t->ctes[i].outs);
+      return;
+    }
+    const rpg_table_t *tb = find_table(t, rv->relname);
+    source_t *s = tb ? add_source(t, alias ? alias : tb->name) : NULL;
+    if (s == NULL)
+      return;
+    s->cols = tb->cols;
+    s->ncols = tb->ncols;
+    emit(t, tb->name);
+    break;
+  }
+  case PG_QUERY__NODE__NODE_RANGE_SUBSELECT: {
+    const PgQuery__RangeSubselect *r = n->range_subselect;
+    outs_t o = {0};
+    if (r->lateral || (r->alias != NULL && r->alias->n_colnames > 0) ||
+        r->subquery->node_case != PG_QUERY__NODE__NODE_SELECT_STMT) {
+      unsupported(t, r->lateral ? "LATERAL" : "this subquery in FROM");
+      return;
+    }
+    tr_query(t, r->subquery->select_stmt, &o);
+    if (!t->failed)
+      add_query_source(t, r->alias ? r->alias->aliasname : NULL, &o);
+    outs_free(&o);
+    break;
+  }
+  case PG_QUERY__NODE__NODE_JOIN_EXPR:
+    tr_join(t, n->join_expr);
+    break;
+  default:
+    unsupported(t, node_name(n));
+  }
 }
 
 /* The expression a GROUP BY item stands for: itself, or the output it names
@@ -1382,8 +1741,8 @@ static const PgQuery__Node *group_item(tr_t *t, const PgQuery__SelectStmt *s,
   } else if (n->node_case == PG_QUERY__NODE__NODE_COLUMN_REF &&
              n->column_ref->n_fields == 1) {
     const char *name = string_of(n->column_ref->fields[0]);
-    if (name != NULL && find_name(name, t->table->cols, t->table->ncols,
-                                  sizeof(rpg_column_t)) == -1)
+    col_t c;
+    if (name != NULL && lookup(t, 0, t->nsrcs, NULL, name, &c) == COL_ABSENT)
       for (size_t i = 0; i < s->n_target_list && out < 0; i++)
         if (strcmp(s->target_list[i]->res_target->name, name) == 0)
           out = (int)i;
@@ -1391,7 +1750,9 @@ static const PgQuery__Node *group_item(tr_t *t, const PgQuery__SelectStmt *s,
   return out < 0 ? n : s->target_list[out]->res_target->val;
 }
 
-static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
+/* A query, written to the output; its columns are _c0, _c1, ... and `o`
+ * tells their names and types. Its FROM is a scope of its own. */
+static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
   bool distinct = s->n_distinct_clause > 0;
   const char *refused =
       distinct && s->distinct_clause[0]->node_case != PG_QUERY__NODE__NODE__NOT_SET
@@ -1401,22 +1762,15 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
       : s->n_window_clause                                    ? "WINDOW"
       : s->n_values_lists                                     ? "VALUES"
       : s->n_locking_clause                                   ? "FOR UPDATE"
-      : s->with_clause                                        ? "WITH"
       : s->op != PG_QUERY__SET_OPERATION__SETOP_NONE          ? "a set operation"
       : s->limit_option == PG_QUERY__LIMIT_OPTION__LIMIT_OPTION_WITH_TIES
           ? "WITH TIES"
-      : s->n_from_clause == 0 ? "SELECT without FROM"
-      : s->n_from_clause > 1  ? "more than one table in FROM"
-      : s->from_clause[0]->node_case != PG_QUERY__NODE__NODE_RANGE_VAR
-          ? node_name(s->from_clause[0])
-          : NULL;
+      : s->n_from_clause > 1 ? "more than one item in FROM"
+                             : NULL;
   if (refused != NULL) {
     unsupported(t, refused);
     return;
   }
-
-  if (!use_table(t, s->from_clause[0]->range_var))
-    return;
 
   bool grouped = s->n_group_clause > 0 || s->having_clause != NULL;
   for (size_t i = 0; i < s->n_target_list && !grouped; i++)
@@ -1425,9 +1779,16 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
   /* The clauses are written apart and put together at the end, since the
    * aggregates of the inner select are only known once the outer is. */
   group_t grp = {0};
-  outs_t outs = {0};
-  rpg_buf_t where = {0}, targets = {0}, having = {0}, sort = {0};
+  rpg_buf_t from = {0}, where = {0}, targets = {0}, having = {0}, sort = {0};
   rpg_buf_t query = swap_out(t, (rpg_buf_t){0});
+
+  /* With no FROM the expressions are evaluated once: over a table of one
+   * row. */
+  if (s->n_from_clause > 0)
+    tr_from(t, s->from_clause[0]);
+  else
+    emit(t, "(table [_] (list [0]))");
+  from = swap_out(t, (rpg_buf_t){0});
 
   if (s->where_clause != NULL) {
     emit(t, " where: ");
@@ -1449,14 +1810,14 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
 
   if (grouped)
     t->grp = &grp;
-  tr_targets(t, s, &outs);
+  tr_targets(t, s, o);
   targets = swap_out(t, (rpg_buf_t){0});
   if (s->having_clause != NULL) {
     emit(t, " where: ");
     tr_expr(t, s->having_clause, RAY_BOOL);
   }
   having = swap_out(t, (rpg_buf_t){0});
-  tr_sort(t, s, &outs, !grouped && !distinct, distinct);
+  tr_sort(t, s, o, !grouped && !distinct, distinct);
   t->grp = NULL;
 
   int32_t count = 0, offset = 0;
@@ -1479,7 +1840,7 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
   if (grouped) {
     char key[24];
     emit(t, "(select {from: ");
-    emit(t, t->table->name);
+    emit_buf(t, &from);
     if (grp.nkeys > 0)
       emit(t, " by: {");
     for (int i = 0; i < grp.nkeys; i++) {
@@ -1499,7 +1860,7 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
     emit_buf(t, &targets);
     emit_buf(t, &having);
   } else {
-    emit(t, t->table->name);
+    emit_buf(t, &from);
     emit_buf(t, &targets);
     emit_buf(t, &where);
   }
@@ -1508,16 +1869,73 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
   emit_buf(t, &sort);
   emit(t, "})");
 
+  rpg_buf_free(&from);
   rpg_buf_free(&where);
   rpg_buf_free(&targets);
   rpg_buf_free(&having);
   free_strings(grp.keys, grp.nkeys);
   free_strings(grp.aggs, grp.naggs);
-  free_strings(outs.exprs, outs.nexprs);
+}
+
+static void tr_query(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
+  source_t *srcs = t->srcs;
+  int nsrcs = t->nsrcs, nctes = t->nctes;
+  group_t *grp = t->grp;
+  t->srcs = NULL;
+  t->nsrcs = 0;
+  t->grp = NULL;
+
+  if (s->with_clause != NULL && s->with_clause->recursive)
+    unsupported(t, "WITH RECURSIVE");
+  for (size_t i = 0; s->with_clause && i < s->with_clause->n_ctes && !t->failed; i++) {
+    const PgQuery__CommonTableExpr *c = s->with_clause->ctes[i]->common_table_expr;
+    cte_t cte = {.name = c->ctename};
+    if (c->ctequery->node_case != PG_QUERY__NODE__NODE_SELECT_STMT ||
+        c->n_aliascolnames > 0 || c->search_clause || c->cycle_clause) {
+      unsupported(t, "this WITH query");
+      break;
+    }
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    tr_query(t, c->ctequery->select_stmt, &cte.outs);
+    rpg_put_bytes(&t->out, "", 1);
+    rpg_buf_t text = swap_out(t, saved);
+    cte_t *p = realloc(t->ctes, ((size_t)t->nctes + 1) * sizeof *p);
+    if (t->failed || text.oom || p == NULL) {
+      fail(t, RPG_OOM, "out of memory");
+      rpg_buf_free(&text);
+      outs_free(&cte.outs);
+      if (p != NULL)
+        t->ctes = p;
+      break;
+    }
+    cte.text = (char *)text.data;
+    t->ctes = p;
+    p[t->nctes++] = cte;
+  }
+  if (!t->failed)
+    tr_body(t, s, o);
+
+  while (t->nctes > nctes) {
+    cte_t *c = &t->ctes[--t->nctes];
+    free(c->text);
+    outs_free(&c->outs);
+  }
+  scope_free(t);
+  t->srcs = srcs;
+  t->nsrcs = nsrcs;
+  t->grp = grp;
+}
+
+static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
+  outs_t o = {0};
+  tr_query(t, s, &o);
   strcpy(stmt->tag, "SELECT");
   stmt->kind = RPG_ROWS;
-  stmt->names = outs.names;
-  stmt->ncols = outs.n;
+  stmt->names = o.names;
+  stmt->ncols = o.n;
+  o.names = NULL;
+  o.n = 0;
+  outs_free(&o);
 }
 
 /* A name rayforce can bind: a table or a column to create. */
@@ -1863,6 +2281,8 @@ bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
   }
 
   rpg_buf_free(&t.out);
+  scope_free(&t);
+  free(t.ctes);
   if (tree != NULL)
     pg_query__parse_result__free_unpacked(tree, NULL);
   pg_query_free_protobuf_parse_result(parsed);

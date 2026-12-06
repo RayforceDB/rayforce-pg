@@ -102,7 +102,8 @@ int main(void) {
   ray_t *t = ray_eval_str(
       "(set Trades (table [Sym Qty Px Day Ts Tm Ok] (list (as 'SYM [\"a\" \"b\"]) "
       "[10 20] [1.5 2.5] [2026.07.10 2026.07.11] [2026.07.10D09:30:00.000000000 "
-      "2026.07.11D00:00:00.000000000] [09:30:00.000 10:00:00.000] [true false])))");
+      "2026.07.11D00:00:00.000000000] [09:30:00.000 10:00:00.000] [true false])))"
+      "(set dup (table [Ab AB] (list [10 30] [1 2])))");
   if (rt == NULL || t == NULL || RAY_IS_ERR(t)) {
     fprintf(stderr, "sql: no test table\n");
     return 1;
@@ -232,7 +233,9 @@ int main(void) {
   bad("SELECT DISTINCT sym FROM trades ORDER BY qty", "0A000", "ORDER BY an expr");
   bad("SELECT sym FROM trades OFFSET 2", "0A000", "OFFSET without LIMIT");
   bad("SELECT sym FROM trades LIMIT qty", "0A000", "LIMIT takes");
-  bad("SELECT 1", "0A000", "SELECT without FROM");
+  ok("SELECT 1, 'a' AS s", "(select {from: (table [_] (list [0])) _c0: 1 _c1: \"a\"})",
+     "?column?,s");
+  bad("SELECT *", "42601", "no tables");
   bad("SELECT md5(sym) FROM trades", "0A000", "function md5");
   bad("SELECT length(sym) FROM trades", "0A000", "function length");
   bad("SELECT upper(sym, sym) FROM trades", "0A000", "function upper");
@@ -245,8 +248,52 @@ int main(void) {
   bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
       "SubLink");
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
-  bad("SELECT * FROM trades, dup", "0A000", "more than one table");
-  bad("SELECT * FROM trades JOIN dup ON true", "0A000", "JoinExpr");
+  bad("SELECT * FROM trades, dup", "0A000", "more than one item");
+  bad("SELECT * FROM trades JOIN dup ON true", "0A000", "no equality");
+  bad("SELECT * FROM trades CROSS JOIN dup", "0A000", "CROSS JOIN");
+  bad("SELECT * FROM trades a JOIN trades b USING (sym)", "0A000", "USING");
+  bad("SELECT * FROM trades a LEFT JOIN trades b ON a.qty = b.qty AND a.px > 1",
+      "0A000", "outer join");
+  bad("SELECT qty FROM trades a JOIN trades b ON a.qty = b.qty", "42702",
+      "ambiguous");
+  bad("SELECT a.qty FROM trades a JOIN trades b ON a.qty = c.qty", "42P01",
+      "\"c\"");
+  bad("SELECT x.sym FROM trades", "42P01", "\"x\"");
+  bad("SELECT nope FROM (SELECT sym FROM trades) s", "42703", "\"nope\"");
+  bad("WITH RECURSIVE r AS (SELECT 1) SELECT * FROM r", "0A000", "RECURSIVE");
+
+  ok("SELECT b.qty, a.* FROM dup a JOIN trades b ON a.\"Ab\" = b.qty AND b.px > 1 "
+     "ORDER BY b.px",
+     "(select {from: (select {from: (inner-join [_j0_0] (select {from: dup _j0_0: "
+     "Ab _s1_0: Ab _s1_1: AB}) (select {from: Trades _j0_0: Qty _s2_0: Sym _s2_1: "
+     "Qty _s2_2: Px _s2_3: Day _s2_4: Ts _s2_5: Tm _s2_6: Ok})) where: (> _s2_2 "
+     "1)}) _c0: _s2_1 _c1: _s1_0 _c2: _s1_1 asc: _s2_2})",
+     "Qty,Ab,AB");
+  ok("SELECT a.sym, c.px FROM trades a RIGHT JOIN trades b ON b.qty = a.qty "
+     "FULL JOIN trades c ON c.sym = a.sym AND c.px = b.qty",
+     "(select {from: (full-join [_j0_0 _j0_1] (select {from: (left-join [_j1_0] "
+     "(select {from: Trades _j1_0: Qty _s3_0: Sym _s3_1: Qty _s3_2: Px _s3_3: Day "
+     "_s3_4: Ts _s3_5: Tm _s3_6: Ok}) (select {from: Trades _j1_0: Qty _s2_0: Sym "
+     "_s2_1: Qty _s2_2: Px _s2_3: Day _s2_4: Ts _s2_5: Tm _s2_6: Ok})) _j0_0: "
+     "_s2_0 _j0_1: (as 'F64 _s3_1) _s2_0: _s2_0 _s2_1: _s2_1 _s2_2: _s2_2 _s2_3: "
+     "_s2_3 _s2_4: _s2_4 _s2_5: _s2_5 _s2_6: _s2_6 _s3_0: _s3_0 _s3_1: _s3_1 "
+     "_s3_2: _s3_2 _s3_3: _s3_3 _s3_4: _s3_4 _s3_5: _s3_5 _s3_6: _s3_6}) (select "
+     "{from: Trades _j0_0: Sym _j0_1: Px _s4_0: Sym _s4_1: Qty _s4_2: Px _s4_3: "
+     "Day _s4_4: Ts _s4_5: Tm _s4_6: Ok})) _c0: _s2_0 _c1: _s4_2})",
+     "Sym,Px");
+  ok("SELECT s.q + 1, s.* FROM (SELECT qty AS q, sym FROM trades WHERE ok) s "
+     "WHERE q > 5 ORDER BY sym",
+     "(select {from: (select {from: Trades _c0: Qty _c1: Sym where: Ok}) _c0: (+ "
+     "_c0 1) _c1: _c0 _c2: _c1 where: (> _c0 5) asc: _c2})",
+     "?column?,q,Sym");
+  ok("WITH big AS (SELECT sym, sum(qty) AS total FROM trades GROUP BY sym) "
+     "SELECT t.sym, big.total FROM trades t JOIN big ON big.sym = t.sym",
+     "(select {from: (inner-join [_j1_0] (select {from: Trades _j1_0: Sym _s2_0: "
+     "Sym _s2_1: Qty _s2_2: Px _s2_3: Day _s2_4: Ts _s2_5: Tm _s2_6: Ok}) (select "
+     "{from: (select {from: (select {from: Trades by: {_g0: Sym} _a0: (sum "
+     "Qty)}) _c0: _g0 _c1: _a0}) _j1_0: _c0 _s3_0: _c0 _s3_1: _c1})) _c0: _s2_0 "
+     "_c1: _s3_1})",
+     "Sym,total");
   does("CREATE TABLE t2 (a int, b text, c float8, d timestamp, e bool)",
        "(do (set t2 (table [a b c d e] (list (as 'I32 []) (as 'STR []) (as 'F64 "
        "[]) (as 'TIMESTAMP []) (as 'B8 [])))) 0)",

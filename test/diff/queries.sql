@@ -42,6 +42,22 @@ SELECT id, upper(sym), lower(sym), sym || '-' || sym, substr(sym, 2, 2), trim(sy
 SELECT id, abs(-qty), floor(px), ceil(px), round(px), sqrt(px * 4), round(qty) FROM trades ORDER BY id
 SELECT id FROM trades WHERE ok IS TRUE AND (qty > 60) IS NOT FALSE ORDER BY id
 SELECT upper(sym) AS u, sum(CASE WHEN ok THEN qty ELSE 0 END), count(*) FROM trades GROUP BY upper(sym) HAVING max(px)::int IN (4, 10) ORDER BY u
+# More than one table.
+SELECT 1, 'a', 2.5, 1 + 2, true
+SELECT t.id, s.name FROM trades t JOIN syms s ON s.sym = t.sym ORDER BY t.id
+SELECT t.id, s.name, s.lot FROM trades t LEFT JOIN syms s ON t.sym = s.sym ORDER BY t.id
+SELECT s.sym, t.id FROM trades t RIGHT JOIN syms s ON t.sym = s.sym ORDER BY s.sym, t.id DESC
+SELECT coalesce(s.sym, 'ZZZ') AS a, coalesce(t.sym, 'ZZZ') AS b, t.qty, s.lot FROM trades t FULL JOIN syms s ON t.sym = s.sym AND t.qty = s.lot ORDER BY a, b
+SELECT t.id, s.* FROM trades t JOIN syms s ON s.sym = t.sym AND t.qty > s.lot WHERE t.ok ORDER BY 1
+SELECT a.id, b.id FROM trades a JOIN trades b ON a.sym = b.sym AND a.id < b.id ORDER BY a.id
+SELECT t.id, s.name, u.id FROM trades t JOIN syms s ON s.sym = t.sym JOIN trades u ON u.qty = s.lot ORDER BY t.id
+SELECT t.id FROM trades t LEFT JOIN syms s ON s.sym = t.sym WHERE s.sym IS NULL
+SELECT s.name, count(*), sum(t.qty) FROM trades t JOIN syms s ON s.sym = t.sym GROUP BY s.name ORDER BY s.name
+SELECT * FROM (SELECT sym, sum(qty) AS total FROM trades GROUP BY sym) x WHERE total > 100 ORDER BY sym
+SELECT x.sym, s.name, x.total FROM (SELECT sym, sum(qty) AS total FROM trades GROUP BY sym) x JOIN syms s ON s.sym = x.sym ORDER BY x.total DESC
+SELECT max(n) FROM (SELECT sym, count(*) AS n FROM trades GROUP BY sym) c
+WITH big AS (SELECT id, sym FROM trades WHERE qty >= 100), named AS (SELECT big.id, s.name FROM big JOIN syms s ON s.sym = big.sym) SELECT * FROM named ORDER BY id
+WITH x AS (SELECT sym FROM syms WHERE lot > 8) SELECT a.sym, b.sym FROM x a JOIN x b ON a.sym = b.sym ORDER BY 1
 # Statements that change the data; each is followed by a look at the result.
 CREATE TABLE t (a int, b text, c float8, d date, e bigint)
 INSERT INTO t VALUES (1, 'x', 1.5, '2026-01-02', 10), (2, 'y', 2.5, '2026-01-03', 20), (3, 'z', 3.5, '2026-01-04', 30)
