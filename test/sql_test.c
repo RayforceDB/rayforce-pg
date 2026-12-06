@@ -35,7 +35,7 @@ static const rpg_column_t trades_cols[] = {
     {"Ts", RAY_TIMESTAMP}, {"Tm", RAY_TIME}, {"Ok", RAY_BOOL}};
 static const rpg_column_t dup_cols[] = {{"Ab", RAY_I64}, {"AB", RAY_I64}};
 static const rpg_table_t tables[] = {
-    {"Trades", trades_cols, 7}, {"dup", dup_cols, 2}};
+    {"Trades", trades_cols, 7, NULL}, {"dup", dup_cols, 2, NULL}};
 static const rpg_schema_t schema = {tables, 2};
 
 static int failures;

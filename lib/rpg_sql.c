@@ -105,6 +105,7 @@ typedef struct {
   cte_t *ctes; /* the WITH queries in sight, the innermost last */
   int nctes;
   int ids; /* source and join ids given so far */
+  int ntables; /* tables of the schema the statement has named so far */
   bool describe; /* parameters are allowed, and stand for no value */
   group_t *grp;
   rpg_buf_t out;
@@ -367,6 +368,32 @@ static const struct {
     {"sqrt", "sqrt", 1, RAY_F64},
 };
 
+/* Functions that tell of the session and the catalog, where every table
+ * is in sight, one role owns everything and the encoding is UTF8. Each is
+ * a constant: {arg} stands for the argument, read so that an error in it is
+ * found. */
+static const struct {
+  const char *sql;
+  int nargs;
+  int8_t type;
+  const char *rayfall;
+} session[] = {
+    {"version", 0, RAY_STR, "\"PostgreSQL 17.0 (rayforce-pg)\""},
+    {"current_database", 0, RAY_STR, "\"rayforce\""},
+    {"current_schema", 0, RAY_STR, "\"public\""},
+    {"pg_table_is_visible", 1, RAY_BOOL, "true"},
+    {"pg_get_userbyid", 1, RAY_STR, "\"rayforce\""},
+    {"pg_encoding_to_char", 1, RAY_STR, "\"UTF8\""},
+};
+
+/* The operator's name: a plain one, or one written OPERATOR(pg_catalog.x). */
+static const char *op_name(const PgQuery__AExpr *e) {
+  if (e->n_name == 2 && string_of(e->name[0]) != NULL &&
+      strcmp(string_of(e->name[0]), "pg_catalog") == 0)
+    return string_of(e->name[1]);
+  return e->n_name == 1 ? string_of(e->name[0]) : NULL;
+}
+
 static const char *func_name(const PgQuery__FuncCall *f) {
   const char *name = f->n_funcname ? string_of(f->funcname[f->n_funcname - 1]) : NULL;
   return name ? name : "";
@@ -445,14 +472,14 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   }
   case PG_QUERY__NODE__NODE_A_EXPR: {
     const PgQuery__AExpr *e = n->a_expr;
-    const char *op = e->n_name == 1 ? string_of(e->name[0]) : NULL;
+    const char *op = op_name(e);
     if (e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_NULLIF)
       return type_of(t, e->lexpr);
     if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP)
       return RAY_BOOL; /* LIKE, IN, BETWEEN */
     if (op == NULL)
       return 0;
-    if (is_comparison(op))
+    if (is_comparison(op) || strcmp(op, "~") == 0 || strcmp(op, "!~") == 0)
       return RAY_BOOL;
     if (strcmp(op, "||") == 0)
       return RAY_STR;
@@ -470,6 +497,8 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     return RAY_BOOL;
   case PG_QUERY__NODE__NODE_TYPE_CAST:
     return type_named(n->type_cast->type_name);
+  case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
+    return type_of(t, n->collate_clause->arg);
   case PG_QUERY__NODE__NODE_COALESCE_EXPR:
     for (size_t i = 0; i < n->coalesce_expr->n_args; i++) {
       int8_t ty = type_of(t, n->coalesce_expr->args[i]);
@@ -497,6 +526,9 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (agg == NULL && (strcmp(fn, "round") == 0 || strcmp(fn, "substr") == 0 ||
                         strcmp(fn, "substring") == 0))
       return fn[0] == 'r' ? RAY_F64 : RAY_STR;
+    for (size_t i = 0; agg == NULL && i < sizeof session / sizeof *session; i++)
+      if (strcmp(fn, session[i].sql) == 0)
+        return session[i].type;
     for (size_t i = 0; agg == NULL && i < sizeof scalars / sizeof *scalars; i++)
       if (strcmp(fn, scalars[i].sql) == 0)
         return scalars[i].type ? scalars[i].type
@@ -909,6 +941,16 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
       f->agg_distinct || f->agg_star || f->func_variadic)
     goto refused;
 
+  for (size_t i = 0; i < sizeof session / sizeof *session; i++) {
+    if (strcmp(name, session[i].sql) != 0 || (int)f->n_args != session[i].nargs)
+      continue;
+    if (f->n_args == 1) { /* the argument must be one that could be read */
+      char *x = capture(t, f->args[0], 0);
+      free(x);
+    }
+    emit(t, session[i].rayfall);
+    return;
+  }
   for (size_t i = 0; i < sizeof scalars / sizeof *scalars; i++) {
     if (strcmp(name, scalars[i].sql) != 0 || (int)f->n_args != scalars[i].nargs)
       continue;
@@ -983,19 +1025,89 @@ static void tr_const(tr_t *t, const PgQuery__AConst *c, int8_t hint) {
   }
 }
 
+/* x ~ 'pattern': a regular expression rayforce can match as a glob, which
+ * is one of literal text, `.` and `.*`, anchored or not, the whole of it
+ * in one group or none. In the catalog a pattern with no capital letter
+ * matches a name of any case, as a name written without quotes does. */
+static void tr_regex(tr_t *t, const PgQuery__AExpr *e, bool negated) {
+  const PgQuery__Node *pat = e->rexpr;
+  if (pat->node_case == PG_QUERY__NODE__NODE_COLLATE_CLAUSE)
+    pat = pat->collate_clause->arg;
+  if (!is_string_const(pat)) {
+    unsupported(t, "a regular expression that is not a constant");
+    return;
+  }
+  const char *s = pat->a_const->sval->sval;
+  size_t n = strlen(s);
+  bool head = n > 0 && s[0] == '^';
+  bool tail = n > (size_t)head && s[n - 1] == '$' && s[n - 2] != '\\';
+  s += head;
+  n -= (size_t)head + (size_t)tail;
+  if (n >= 2 && s[0] == '(' && s[n - 1] == ')' && head && tail) {
+    s++;
+    n -= 2;
+  }
+  rpg_buf_t glob = {0};
+  bool ok = true;
+  if (!head)
+    rpg_put_bytes(&glob, "*", 1);
+  for (size_t i = 0; ok && i < n; i++) {
+    char c = s[i];
+    if (c == '.' && i + 1 < n && s[i + 1] == '*') {
+      rpg_put_bytes(&glob, "*", 1);
+      i++;
+    } else if (c == '.') {
+      rpg_put_bytes(&glob, "?", 1);
+    } else if (c == '\\' && i + 1 < n && ispunct((unsigned char)s[i + 1])) {
+      c = s[++i];
+      if (strchr("*?[", c) != NULL) {
+        char esc[] = {'[', c, ']'};
+        rpg_put_bytes(&glob, esc, 3);
+      } else {
+        rpg_put_bytes(&glob, &c, 1);
+      }
+    } else if (strchr("\\()[]{}|+?*^$", c) != NULL) {
+      ok = false;
+    } else {
+      rpg_put_bytes(&glob, &c, 1);
+    }
+  }
+  if (!tail)
+    rpg_put_bytes(&glob, "*", 1);
+  rpg_put_bytes(&glob, "", 1);
+  if (!ok) {
+    fail(t, RPG_UNSUPPORTED, "the regular expression \"%s\" is not supported",
+         pat->a_const->sval->sval);
+  } else if (glob.oom) {
+    fail(t, RPG_OOM, "out of memory");
+  } else {
+    bool folded = t->res->catalog && name_is_folded((char *)glob.data);
+    EMIT(t, negated ? "(not (" : "(", folded ? "ilike " : "like ");
+    tr_expr(t, e->lexpr, RAY_STR);
+    emit(t, " ");
+    emit_string(t, (char *)glob.data);
+    emit(t, negated ? "))" : ")");
+  }
+  rpg_buf_free(&glob);
+}
+
 static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
   static const char *const map[][2] = {
       {"=", "=="},  {"<>", "!="}, {"!=", "!="}, {"<", "<"}, {"<=", "<="},
       {">", ">"},   {">=", ">="}, {"+", "+"},   {"-", "-"}, {"*", "*"},
       {"/", "/"},
   };
-  const char *op = e->n_name == 1 ? string_of(e->name[0]) : NULL;
+  const char *op = op_name(e);
   if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP) {
     tr_special(t, e);
     return;
   }
   if (op == NULL) {
     unsupported(t, "this operator form");
+    return;
+  }
+  if (e->lexpr != NULL && (strcmp(op, "~") == 0 || strcmp(op, "!~") == 0)) {
+    tr_regex(t, e, op[0] == '!');
     return;
   }
   if (e->lexpr == NULL) {
@@ -1270,6 +1382,9 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     emit(t, ")");
     break;
   }
+  case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
+    tr_expr(t, n->collate_clause->arg, hint); /* there is one collation */
+    break;
   case PG_QUERY__NODE__NODE_NULL_TEST: {
     bool is_null =
         n->null_test->nulltesttype == PG_QUERY__NULL_TEST_TYPE__IS_NULL;
@@ -1559,19 +1674,61 @@ static void add_query_source(tr_t *t, const char *name, const outs_t *o) {
     fail(t, RPG_OOM, "out of memory");
 }
 
-static const rpg_table_t *find_table(tr_t *t, const char *name) {
-  int i = find_name(name, t->schema->tables, t->schema->ntables,
-                    sizeof(rpg_table_t));
-  if (i == -1)
-    fail(t, RPG_NO_TABLE, "relation \"%s\" does not exist", name);
-  else if (i == -2)
+/* The table a name in FROM stands for. Without a schema it is one of
+ * pg_catalog's before one of rayforce's, as PostgreSQL's search path has
+ * it; "public" is where rayforce's tables are. */
+static const rpg_table_t *find_table(tr_t *t, const PgQuery__RangeVar *rv) {
+  const char *q = rv->schemaname != NULL && *rv->schemaname ? rv->schemaname : NULL;
+  const char *name = rv->relname;
+  const rpg_table_t *found = NULL;
+  bool folded = name_is_folded(name), ambiguous = false;
+  for (int pass = 0; pass < 2 && found == NULL; pass++) {
+    for (int i = 0; i < t->schema->ntables; i++) {
+      const rpg_table_t *tb = &t->schema->tables[i];
+      bool user = tb->schema == NULL;
+      if (user != (pass == 1) ||
+          (q != NULL && strcmp(q, user ? "public" : tb->schema) != 0) ||
+          (q == NULL && !user && strcmp(tb->schema, "pg_catalog") != 0))
+        continue;
+      if (strcmp(tb->name, name) == 0) {
+        found = tb;
+        ambiguous = false;
+        break;
+      }
+      if (folded && strcasecmp(tb->name, name) == 0) {
+        ambiguous = found != NULL;
+        found = tb;
+      }
+    }
+  }
+  if (found == NULL) {
+    fail(t, RPG_NO_TABLE, "relation \"%s%s%s\" does not exist", q ? q : "",
+         q ? "." : "", name);
+  } else if (ambiguous) {
     fail(t, RPG_AMBIGUOUS, "relation \"%s\" is ambiguous", name);
-  return i < 0 ? NULL : &t->schema->tables[i];
+  } else if (t->ntables > 0 && (found->schema != NULL) != t->res->catalog) {
+    unsupported(t, "a statement that reads both the catalog and a table");
+  } else {
+    t->ntables++;
+    t->res->catalog = found->schema != NULL;
+    return found;
+  }
+  return NULL;
+}
+
+static void emit_table(tr_t *t, const rpg_table_t *tb) {
+  if (tb->schema != NULL)
+    EMIT(t, tb->schema, "_");
+  emit(t, tb->name);
 }
 
 /* Make the table a statement changes the one its expressions read. */
 static bool use_table(tr_t *t, const PgQuery__RangeVar *rv) {
-  const rpg_table_t *tb = find_table(t, rv->relname);
+  const rpg_table_t *tb = find_table(t, rv);
+  if (tb != NULL && tb->schema != NULL) {
+    fail(t, "42501", "permission denied for table %s", tb->name);
+    return false;
+  }
   source_t *s = tb ? add_source(t, rv->alias ? rv->alias->aliasname : tb->name)
                    : NULL;
   if (s == NULL)
@@ -1765,13 +1922,13 @@ static void tr_from(tr_t *t, const PgQuery__Node *n) {
       add_query_source(t, alias ? alias : t->ctes[i].name, &t->ctes[i].outs);
       return;
     }
-    const rpg_table_t *tb = find_table(t, rv->relname);
+    const rpg_table_t *tb = find_table(t, rv);
     source_t *s = tb ? add_source(t, alias ? alias : tb->name) : NULL;
     if (s == NULL)
       return;
     s->cols = tb->cols;
     s->ncols = tb->ncols;
-    emit(t, tb->name);
+    emit_table(t, tb);
     break;
   }
   case PG_QUERY__NODE__NODE_RANGE_SUBSELECT: {

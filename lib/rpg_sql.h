@@ -47,6 +47,9 @@ typedef struct {
   const char *name;
   const rpg_column_t *cols;
   int ncols;
+  const char *schema; /* NULL: a table of rayforce. Else "pg_catalog" or
+                         "information_schema": a table of the catalog, which
+                         Rayfall reads under the name <schema>_<name> */
 } rpg_table_t;
 
 typedef struct {
@@ -67,6 +70,8 @@ typedef struct {
   rpg_kind_t kind;
   char tag[32]; /* command tag: "SELECT", "UPDATE", "INSERT 0 2" */
   bool ddl;     /* the statement changes the schema */
+  bool catalog; /* the statement reads the catalog's tables, and so runs
+                   where they are; no statement reads both kinds */
   char **names; /* RPG_ROWS: the result's column names, in order */
   int8_t *types; /* and their rayforce types, 0 where none could be told */
   int ncols;
