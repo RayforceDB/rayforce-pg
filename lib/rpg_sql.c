@@ -749,7 +749,13 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
     char *end;
     double v = strtod(s, &end);
     bool whole = s[strspn(s, "+-0123456789")] == '\0';
-    if (*s == '\0' || *end != '\0' || (is_int(type) && !whole)) {
+    /* strtod reads more than a decimal number: names and hexadecimal. */
+    if (*s != '\0' && *end == '\0' && is_float(type) && (v != v || v - v != 0)) {
+      unsupported(t, "NaN or Infinity");
+      return;
+    }
+    if (*s == '\0' || *end != '\0' || (is_int(type) && !whole) ||
+        s[strspn(s, "+-0123456789.eE")] != '\0') {
       fail(t, RPG_BAD_TEXT, "invalid input syntax for type %s: \"%s\"",
            is_int(type) ? "integer" : "double precision", s);
       return;

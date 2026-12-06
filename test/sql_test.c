@@ -399,6 +399,10 @@ int main(void) {
   ok("SELECT -9007199254740993, 9007199254740993 FROM trades",
      "(select {from: Trades _c0: -9007199254740993 _c1: 9007199254740993})",
      "?column?,?column?");
+  bad("SELECT sym FROM trades WHERE px = 'NaN'", "0A000", "NaN or Infinity");
+  bad("SELECT sym FROM trades WHERE px > '-Infinity'", "0A000", "NaN or Infinity");
+  bad("SELECT sym FROM trades WHERE px = '0x10'", "22P02", "double precision");
+  bad("SELECT sym FROM trades WHERE qty = 'nan'", "22P02", "integer");
   bad("BEGIN", "0A000", "a transaction is not supported");
   bad("COMMIT", "0A000", "a transaction is not supported");
   bad("ROLLBACK TO a", "0A000", "a transaction is not supported");

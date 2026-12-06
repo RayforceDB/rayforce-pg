@@ -76,6 +76,8 @@ for sql, params, state in (
     ("SELECT nope FROM trades", None, "42703"),
     ("SELECT id FROM trades WHERE qty = %s", ("abc",), "22P02"),
     ("SELEC 1", None, "42601"),
+    ("SELECT id FROM trades WHERE px = %s", (float("nan"),), "0A000"),
+    ("SELECT id FROM trades WHERE px < %s", (float("inf"),), "0A000"),
 ):
     try:
         rows(sql, params)
