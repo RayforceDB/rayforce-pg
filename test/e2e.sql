@@ -4,6 +4,6 @@ SELECT id FROM trades WHERE note IS NULL; SELECT ok FROM trades ORDER BY id LIMI
 select * from trades where qty > 1000;
 SELECT nope FROM trades;
 SELECT * FROM nope;
-SELECT sym FROM trades GROUP BY sym;
+SELECT sym FROM trades FOR UPDATE;
 SELEC;
 BEGIN;

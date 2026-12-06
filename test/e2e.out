@@ -7,6 +7,6 @@ GOOG|400|2.25
 f
 ERROR:  column "nope" does not exist
 ERROR:  relation "nope" does not exist
-ERROR:  GROUP BY is not supported
+ERROR:  FOR UPDATE is not supported
 ERROR:  syntax error at or near "SELEC"
 ERROR:  TransactionStmt is not supported
