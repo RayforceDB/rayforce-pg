@@ -42,3 +42,19 @@ SELECT id, upper(sym), lower(sym), sym || '-' || sym, substr(sym, 2, 2), trim(sy
 SELECT id, abs(-qty), floor(px), ceil(px), round(px), sqrt(px * 4), round(qty) FROM trades ORDER BY id
 SELECT id FROM trades WHERE ok IS TRUE AND (qty > 60) IS NOT FALSE ORDER BY id
 SELECT upper(sym) AS u, sum(CASE WHEN ok THEN qty ELSE 0 END), count(*) FROM trades GROUP BY upper(sym) HAVING max(px)::int IN (4, 10) ORDER BY u
+# Statements that change the data; each is followed by a look at the result.
+CREATE TABLE t (a int, b text, c float8, d date, e bigint)
+INSERT INTO t VALUES (1, 'x', 1.5, '2026-01-02', 10), (2, 'y', 2.5, '2026-01-03', 20), (3, 'z', 3.5, '2026-01-04', 30)
+INSERT INTO t (b, a) VALUES ('w', 4)
+SELECT a, b, c, d, e FROM t ORDER BY a
+UPDATE t SET c = c * 2, b = 'u', e = 7 WHERE a > 1 AND a < 4
+UPDATE t SET e = c WHERE a = 1
+UPDATE t SET a = a + 10 WHERE a > 100
+SELECT a, b, c, d, e FROM t ORDER BY a
+DELETE FROM t WHERE b = 'u'
+SELECT a, b, c, d, e FROM t ORDER BY a
+UPDATE t SET d = '2027-01-01'
+DELETE FROM t
+SELECT count(*) FROM t
+DROP TABLE t
+CREATE TABLE t (a int); INSERT INTO t VALUES (5); SELECT a FROM t; DROP TABLE t

@@ -20,7 +20,7 @@ initdb -D "$tmp/pg" -U test -A trust >/dev/null
 postgres -D "$tmp/pg" -p "$port" -c listen_addresses=127.0.0.1 \
   -c unix_socket_directories= >"$tmp/pg.log" 2>&1 &
 pg_pid=$!
-"$rayforce" --port "127.0.0.1:$ray_port" "$dir/data.rfl" </dev/null >/dev/null 2>&1 &
+"$rayforce" --port "127.0.0.1:$ray_port" </dev/null >/dev/null 2>&1 &
 ray_pid=$!
 "$rayforce_pg" -l "$rpg_port" "$ray_port" &
 rpg_pid=$!
@@ -34,13 +34,14 @@ until psql "$pg" -X -qAtc "SELECT 1" >/dev/null 2>&1; do
   [ $i -lt 50 ] || { echo "diff: postgres did not start" >&2; cat "$tmp/pg.log" >&2; exit 1; }
   sleep 0.2
 done
-psql "$pg" -X -q -v ON_ERROR_STOP=1 -f "$dir/data.sql"
 i=0
-until psql "$rpg" -X -qAtc "SELECT id FROM trades LIMIT 1" >/dev/null 2>&1; do
+until psql "$rpg" -X -qAtc ";" >/dev/null 2>&1; do
   i=$((i + 1))
   [ $i -lt 50 ] || { echo "diff: rayforce-pg did not start" >&2; exit 1; }
   sleep 0.2
 done
+psql "$pg" -X -q -v ON_ERROR_STOP=1 -f "$dir/data.sql"
+psql "$rpg" -X -q -v ON_ERROR_STOP=1 -f "$dir/data.sql"
 
 n=0
 failed=0
