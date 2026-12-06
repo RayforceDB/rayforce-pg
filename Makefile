@@ -52,8 +52,8 @@ $(PGQ_LIB):
 	git clone -q --depth 1 --branch $(PG_QUERY_REF) $(PG_QUERY_GITHUB) $(PG_QUERY)
 	$(MAKE) -C $(PG_QUERY) build
 
-LIB_SRCS = lib/rpg_wire.c lib/rpg_types.c lib/rpg_sql.c
-LIB_HDRS = lib/rpg_wire.h lib/rpg_types.h lib/rpg_sql.h
+LIB_SRCS = lib/rpg_wire.c lib/rpg_types.c lib/rpg_sql.c lib/rpg_catalog.c
+LIB_HDRS = lib/rpg_wire.h lib/rpg_types.h lib/rpg_sql.h lib/rpg_catalog.h
 
 rayforce-pg: build/rayforce-pg
 
@@ -77,11 +77,16 @@ build/sql_test: test/sql_test.c lib/rpg_sql.c lib/rpg_sql.h lib/rpg_wire.c lib/r
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/sql_test.c lib/rpg_sql.c lib/rpg_wire.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
-test: build/smoke build/wire_test build/types_test build/sql_test
+build/catalog_test: test/catalog_test.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
+	@mkdir -p build
+	$(CC) $(FLAGS) -o $@ test/catalog_test.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+
+test: build/smoke build/wire_test build/types_test build/sql_test build/catalog_test
 	./build/smoke
 	./build/wire_test
 	./build/types_test
 	./build/sql_test
+	./build/catalog_test
 
 $(CORE)/rayforce: $(CORE_LIB)
 	$(MAKE) -C $(CORE) release $(if $(RAYFORCE_LOCAL_PATH),,RAY_VERSION=$(RAYFORCE_REF:v%=%))
