@@ -845,7 +845,8 @@ static void on_msg(client_t *c, const rpg_msg_t *m) {
     c->closing = true;
   } else if (c->state == ST_READY && m->type == 'S') {
     on_sync(c);
-  } else if (c->state == ST_READY && strchr("PBDECH", m->type) != NULL) {
+  } else if (c->state == ST_READY && m->type != '\0' &&
+             strchr("PBDECH", m->type) != NULL) {
     if (c->skip || m->type == 'H')
       return;
     if (m->type == 'P')

@@ -40,6 +40,8 @@ if PGPASSWORD=secret psql "$conn" -X -Atc "SELECT * FROM after_error" >"$out" 2>
   exit 1
 fi
 
+python3 "$dir/protocol_test.py" "$pg_port" secret
+
 # Over TLS, with the certificate checked: more than a megabyte each way.
 pad=$(printf '%04000d' 7)
 {
