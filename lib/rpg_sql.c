@@ -1185,7 +1185,8 @@ static void tr_regex(tr_t *t, const PgQuery__AExpr *e, bool negated) {
   const char *s = pat->a_const->sval->sval;
   size_t n = strlen(s);
   bool head = n > 0 && s[0] == '^';
-  bool tail = n > (size_t)head && s[n - 1] == '$' && s[n - 2] != '\\';
+  bool tail = n > (size_t)head && s[n - 1] == '$' &&
+              (n - (size_t)head < 2 || s[n - 2] != '\\');
   s += head;
   n -= (size_t)head + (size_t)tail;
   if (n >= 2 && s[0] == '(' && s[n - 1] == ')' && head && tail) {

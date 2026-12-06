@@ -153,6 +153,9 @@ int main(void) {
   expect("SELECT relname FROM pg_class WHERE relname ~ '^(n.*)$'", "notes\n");
   expect("SELECT relname FROM pg_class WHERE relname ~ 'rad'", "Trades\n");
   expect("SELECT relname FROM pg_class WHERE relname !~ 's$'", "");
+  expect("SELECT relname FROM pg_class WHERE relname ~ '$' ORDER BY 1",
+         "Trades\nnotes\n");
+  expect("SELECT relname FROM pg_class WHERE relname ~ '^$'", "");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^(a|b)$'",
          "ERROR 0A000 the regular expression");
 
