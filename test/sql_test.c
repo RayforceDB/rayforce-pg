@@ -31,10 +31,11 @@
 #include <string.h>
 
 static const rpg_column_t trades_cols[] = {
-    {"Sym", RAY_SYM}, {"Qty", RAY_I64}, {"Px", RAY_F64}};
+    {"Sym", RAY_SYM},       {"Qty", RAY_I64}, {"Px", RAY_F64}, {"Day", RAY_DATE},
+    {"Ts", RAY_TIMESTAMP}, {"Tm", RAY_TIME}, {"Ok", RAY_BOOL}};
 static const rpg_column_t dup_cols[] = {{"Ab", RAY_I64}, {"AB", RAY_I64}};
 static const rpg_table_t tables[] = {
-    {"Trades", trades_cols, 3}, {"dup", dup_cols, 2}};
+    {"Trades", trades_cols, 7}, {"dup", dup_cols, 2}};
 static const rpg_schema_t schema = {tables, 2};
 
 static int failures;
@@ -86,16 +87,18 @@ static void bad(const char *sql, const char *sqlstate, const char *text) {
 int main(void) {
   ray_runtime_t *rt = ray_runtime_create(0, NULL);
   ray_t *t = ray_eval_str(
-      "(set Trades (table [Sym Qty Px] (list (as 'SYM [\"a\" \"b\"]) [10 20] "
-      "[1.5 2.5])))");
+      "(set Trades (table [Sym Qty Px Day Ts Tm Ok] (list (as 'SYM [\"a\" \"b\"]) "
+      "[10 20] [1.5 2.5] [2026.07.10 2026.07.11] [2026.07.10D09:30:00.000000000 "
+      "2026.07.11D00:00:00.000000000] [09:30:00.000 10:00:00.000] [true false])))");
   if (rt == NULL || t == NULL || RAY_IS_ERR(t)) {
     fprintf(stderr, "sql: no test table\n");
     return 1;
   }
   ray_release(t);
 
-  ok("SELECT * FROM trades", "(select {from: Trades _c0: Sym _c1: Qty _c2: Px})",
-     "Sym,Qty,Px");
+  ok("SELECT * FROM trades", "(select {from: Trades _c0: Sym _c1: Qty _c2: Px _c3: Day _c4: Ts _c5: Tm "
+     "_c6: Ok})",
+     "Sym,Qty,Px,Day,Ts,Tm,Ok");
   ok("select sym, QTY as q, qty from \"Trades\" t",
      "(select {from: Trades _c0: Sym _c1: Qty _c2: Qty})", "Sym,q,Qty");
   ok("SELECT t.px, T.Qty FROM trades t", "(select {from: Trades _c0: Px _c1: Qty})",
@@ -119,6 +122,26 @@ int main(void) {
   ok("SELECT sym FROM trades ORDER BY qty LIMIT 5 OFFSET 2",
      "(select {from: Trades _c0: Sym asc: Qty take: [2 5]})", "Sym");
 
+  ok("SELECT sym FROM trades WHERE day > '2026-07-10' AND '2026-07-10 09:30' < ts "
+     "AND ts = '2026-07-10T09:30:00.5' AND ts <> '2026-07-10' AND tm = '09:30' "
+     "AND qty = '5' AND px < '1.50' AND ok = 'yes' AND sym = 'a'",
+     "(select {from: Trades _c0: Sym where: (and (> Day 2026.07.10) (< "
+     "2026.07.10D09:30:00.000000000 Ts) (== Ts 2026.07.10D09:30:00.500000000) "
+     "(!= Ts 2026.07.10D00:00:00.000000000) (== Tm 09:30:00.000) (== Qty 5) "
+     "(< Px 1.5) (== Ok true) (== Sym \"a\"))})",
+     "Sym");
+  ok("SELECT px / 2, qty / 2.0, 1 / px FROM trades",
+     "(select {from: Trades _c0: (/ Px 2) _c1: (/ Qty 2.0) _c2: (/ 1 Px)})",
+     "?column?,?column?,?column?");
+
+  bad("SELECT sym FROM trades WHERE day = 'tomorrow'", "22007", "type date");
+  bad("SELECT sym FROM trades WHERE day = '2026-13-01'", "22007", "type date");
+  bad("SELECT sym FROM trades WHERE ts = '2026-07-10 25:00'", "22007", "timestamp");
+  bad("SELECT sym FROM trades WHERE qty = '1.5'", "22P02", "type integer");
+  bad("SELECT sym FROM trades WHERE px = 'x'", "22P02", "double precision");
+  bad("SELECT sym FROM trades WHERE ok = 'maybe'", "22P02", "type boolean");
+  bad("SELECT qty / 2 FROM trades", "0A000", "integer division");
+  bad("SELECT qty % 2 FROM trades", "0A000", "operator %");
   bad("SELEC 1", "42601", "syntax error");
   bad("SELECT * FROM nope", "42P01", "relation \"nope\" does not exist");
   bad("SELECT nope FROM trades", "42703", "column \"nope\" does not exist");
@@ -132,7 +155,6 @@ int main(void) {
   bad("SELECT sym FROM trades OFFSET 2", "0A000", "OFFSET without LIMIT");
   bad("SELECT sym FROM trades LIMIT qty", "0A000", "LIMIT takes");
   bad("SELECT 1", "0A000", "SELECT without FROM");
-  bad("SELECT qty / 2 FROM trades", "0A000", "operator /");
   bad("SELECT upper(sym) FROM trades", "0A000", "FuncCall");
   bad("SELECT NULL FROM trades", "0A000", "NULL literal");
   bad("SELECT sym, count(*) FROM trades GROUP BY sym", "0A000", "GROUP BY");

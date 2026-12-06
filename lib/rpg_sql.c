@@ -28,6 +28,8 @@
 
 #include "rpg_wire.h" /* rpg_buf_t */
 
+#include <rayforce.h> /* type tags only */
+
 #include <pg_query.h>
 #include <protobuf/pg_query.pb-c.h>
 
@@ -44,6 +46,8 @@
 #define RPG_NO_COLUMN "42703"
 #define RPG_AMBIGUOUS "42702"
 #define RPG_OOM "53200"
+#define RPG_BAD_TEXT "22P02"
+#define RPG_BAD_DATETIME "22007"
 
 /* One statement being translated. The first failure is kept; every later
  * step sees `failed` and does nothing. */
@@ -167,9 +171,200 @@ static const rpg_column_t *column_of(tr_t *t, const PgQuery__ColumnRef *c) {
   return find_column(t, col);
 }
 
-static void tr_expr(tr_t *t, const PgQuery__Node *n);
+static bool is_int(int8_t type) {
+  return type == RAY_U8 || type == RAY_I16 || type == RAY_I32 || type == RAY_I64;
+}
 
-static void tr_const(tr_t *t, const PgQuery__AConst *c) {
+static bool is_float(int8_t type) { return type == RAY_F32 || type == RAY_F64; }
+
+static bool is_comparison(const char *op) {
+  return strchr("=<>!", op[0]) != NULL;
+}
+
+/* The rayforce type an expression evaluates to; 0 when it is not known, and
+ * for a string literal, whose type PostgreSQL takes from where it stands. */
+static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
+  switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_A_CONST: {
+    const PgQuery__AConst *c = n->a_const;
+    if (c->isnull)
+      return 0;
+    switch (c->val_case) {
+    case PG_QUERY__A__CONST__VAL_IVAL:
+      return RAY_I64;
+    case PG_QUERY__A__CONST__VAL_FVAL:
+      return c->fval->fval[strspn(c->fval->fval, "0123456789")] ? RAY_F64
+                                                                : RAY_I64;
+    case PG_QUERY__A__CONST__VAL_BOOLVAL:
+      return RAY_BOOL;
+    default:
+      return 0;
+    }
+  }
+  case PG_QUERY__NODE__NODE_COLUMN_REF: {
+    const PgQuery__ColumnRef *c = n->column_ref;
+    const char *name = c->n_fields ? string_of(c->fields[c->n_fields - 1]) : NULL;
+    int i = name ? find_name(name, t->table->cols, t->table->ncols,
+                             sizeof(rpg_column_t))
+                 : -1;
+    return i < 0 ? 0 : t->table->cols[i].type;
+  }
+  case PG_QUERY__NODE__NODE_A_EXPR: {
+    const PgQuery__AExpr *e = n->a_expr;
+    const char *op = e->n_name == 1 ? string_of(e->name[0]) : NULL;
+    if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || op == NULL)
+      return 0;
+    if (is_comparison(op))
+      return RAY_BOOL;
+    int8_t r = type_of(t, e->rexpr);
+    int8_t l = e->lexpr ? type_of(t, e->lexpr) : r;
+    if (is_float(l) || is_float(r))
+      return RAY_F64;
+    if (is_int(l) && is_int(r))
+      return RAY_I64;
+    return l ? l : r;
+  }
+  case PG_QUERY__NODE__NODE_BOOL_EXPR:
+  case PG_QUERY__NODE__NODE_NULL_TEST:
+    return RAY_BOOL;
+  default:
+    return 0;
+  }
+}
+
+/* n decimal digits at *s as a number, moving *s past them. */
+static bool digits(const char **s, int n, int *out) {
+  *out = 0;
+  for (int i = 0; i < n; i++, (*s)++) {
+    if (!isdigit((unsigned char)**s))
+      return false;
+    *out = *out * 10 + (**s - '0');
+  }
+  return true;
+}
+
+static bool date_text(const char **s, char *out, size_t cap) {
+  int y, m, d;
+  if (!digits(s, 4, &y) || *(*s)++ != '-' || !digits(s, 2, &m) ||
+      *(*s)++ != '-' || !digits(s, 2, &d) || m < 1 || m > 12 || d < 1 || d > 31)
+    return false;
+  snprintf(out, cap, "%04d.%02d.%02d", y, m, d);
+  return true;
+}
+
+/* hh:mm[:ss[.f...]] with the fraction padded or cut to `frac` digits. */
+static bool time_text(const char **s, int frac, char *out, size_t cap) {
+  int h, m, sec = 0;
+  char f[10] = "000000000";
+  if (!digits(s, 2, &h) || *(*s)++ != ':' || !digits(s, 2, &m) || h > 23 || m > 59)
+    return false;
+  if (**s == ':') {
+    (*s)++;
+    if (!digits(s, 2, &sec) || sec > 59)
+      return false;
+    if (**s == '.') {
+      (*s)++;
+      int i = 0;
+      for (; isdigit((unsigned char)**s); (*s)++)
+        if (i < 9)
+          f[i++] = **s;
+      if (i == 0)
+        return false;
+    }
+  }
+  snprintf(out, cap, "%02d:%02d:%02d.%.*s", h, m, sec, frac, f);
+  return true;
+}
+
+/* A string literal standing where a value of `type` is expected, as
+ * PostgreSQL reads it: in that type's input syntax (ISO forms only). */
+static void tr_literal(tr_t *t, const char *s, int8_t type) {
+  char a[16], b[24];
+  const char *p = s;
+  switch (type) {
+  case RAY_DATE:
+    if (date_text(&p, a, sizeof a) && *p == '\0') {
+      emit(t, a);
+      return;
+    }
+    fail(t, RPG_BAD_DATETIME, "invalid input syntax for type date: \"%s\"", s);
+    return;
+  case RAY_TIME:
+    if (time_text(&p, 3, b, sizeof b) && *p == '\0') {
+      emit(t, b);
+      return;
+    }
+    fail(t, RPG_BAD_DATETIME, "invalid input syntax for type time: \"%s\"", s);
+    return;
+  case RAY_TIMESTAMP:
+    if (date_text(&p, a, sizeof a)) {
+      bool ok = true;
+      strcpy(b, "00:00:00.000000000");
+      if (*p == ' ' || *p == 'T') {
+        p++;
+        ok = time_text(&p, 9, b, sizeof b);
+      }
+      if (ok && *p == '\0') {
+        emit(t, a);
+        emit(t, "D");
+        emit(t, b);
+        return;
+      }
+    }
+    fail(t, RPG_BAD_DATETIME, "invalid input syntax for type timestamp: \"%s\"",
+         s);
+    return;
+  case RAY_BOOL: {
+    static const char *const yes[] = {"t", "true", "y", "yes", "on", "1"};
+    static const char *const no[] = {"f", "false", "n", "no", "off", "0"};
+    for (size_t i = 0; i < sizeof yes / sizeof *yes; i++) {
+      if (strcasecmp(s, yes[i]) == 0) {
+        emit(t, "true");
+        return;
+      }
+      if (strcasecmp(s, no[i]) == 0) {
+        emit(t, "false");
+        return;
+      }
+    }
+    fail(t, RPG_BAD_TEXT, "invalid input syntax for type boolean: \"%s\"", s);
+    return;
+  }
+  case RAY_GUID:
+    emit(t, "(as 'GUID ");
+    emit_string(t, s);
+    emit(t, ")");
+    return;
+  case RAY_TIMESPAN:
+    unsupported(t, "an interval literal");
+    return;
+  default:
+    break;
+  }
+  if (is_int(type) || is_float(type)) {
+    char *end;
+    double v = strtod(s, &end);
+    bool whole = s[strspn(s, "+-0123456789")] == '\0';
+    if (*s == '\0' || *end != '\0' || (is_int(type) && !whole)) {
+      fail(t, RPG_BAD_TEXT, "invalid input syntax for type %s: \"%s\"",
+           is_int(type) ? "integer" : "double precision", s);
+      return;
+    }
+    if (whole) {
+      emit(t, *s == '+' ? s + 1 : s);
+    } else {
+      snprintf(b, sizeof b, "%.17g", v);
+      emit(t, b);
+    }
+    return;
+  }
+  emit_string(t, s);
+}
+
+static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint);
+
+/* `hint` is the type the constant stands next to, 0 for none. */
+static void tr_const(tr_t *t, const PgQuery__AConst *c, int8_t hint) {
   char num[32];
   if (c->isnull) {
     unsupported(t, "a NULL literal");
@@ -197,7 +392,7 @@ static void tr_const(tr_t *t, const PgQuery__AConst *c) {
     emit(t, c->boolval->boolval ? "true" : "false");
     break;
   case PG_QUERY__A__CONST__VAL_SVAL:
-    emit_string(t, c->sval->sval);
+    tr_literal(t, c->sval->sval, hint);
     break;
   default:
     unsupported(t, "a bit-string literal");
@@ -208,6 +403,7 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
   static const char *const map[][2] = {
       {"=", "=="},  {"<>", "!="}, {"!=", "!="}, {"<", "<"}, {"<=", "<="},
       {">", ">"},   {">=", ">="}, {"+", "+"},   {"-", "-"}, {"*", "*"},
+      {"/", "/"},
   };
   const char *op = e->n_name == 1 ? string_of(e->name[0]) : NULL;
   if (e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || op == NULL) {
@@ -217,13 +413,20 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
   if (e->lexpr == NULL) {
     if (strcmp(op, "-") == 0) {
       emit(t, "(neg ");
-      tr_expr(t, e->rexpr);
+      tr_expr(t, e->rexpr, 0);
       emit(t, ")");
     } else if (strcmp(op, "+") == 0) {
-      tr_expr(t, e->rexpr);
+      tr_expr(t, e->rexpr, 0);
     } else {
       fail(t, RPG_UNSUPPORTED, "prefix operator %s is not supported", op);
     }
+    return;
+  }
+  int8_t lt = type_of(t, e->lexpr), rt = type_of(t, e->rexpr);
+  /* rayforce's / is always fractional; its integer division rounds down
+   * where PostgreSQL's rounds toward zero. */
+  if (strcmp(op, "/") == 0 && !is_float(lt) && !is_float(rt)) {
+    unsupported(t, "integer division");
     return;
   }
   for (size_t i = 0; i < sizeof map / sizeof *map; i++) {
@@ -232,21 +435,21 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
     emit(t, "(");
     emit(t, map[i][1]);
     emit(t, " ");
-    tr_expr(t, e->lexpr);
+    tr_expr(t, e->lexpr, rt);
     emit(t, " ");
-    tr_expr(t, e->rexpr);
+    tr_expr(t, e->rexpr, lt);
     emit(t, ")");
     return;
   }
   fail(t, RPG_UNSUPPORTED, "operator %s is not supported", op);
 }
 
-static void tr_expr(tr_t *t, const PgQuery__Node *n) {
+static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   if (t->failed)
     return;
   switch (n->node_case) {
   case PG_QUERY__NODE__NODE_A_CONST:
-    tr_const(t, n->a_const);
+    tr_const(t, n->a_const, hint);
     break;
   case PG_QUERY__NODE__NODE_COLUMN_REF: {
     const rpg_column_t *c = column_of(t, n->column_ref);
@@ -264,7 +467,7 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n) {
                                                              : "(not");
     for (size_t i = 0; i < b->n_args; i++) {
       emit(t, " ");
-      tr_expr(t, b->args[i]);
+      tr_expr(t, b->args[i], RAY_BOOL);
     }
     emit(t, ")");
     break;
@@ -273,7 +476,7 @@ static void tr_expr(tr_t *t, const PgQuery__Node *n) {
     bool is_null =
         n->null_test->nulltesttype == PG_QUERY__NULL_TEST_TYPE__IS_NULL;
     emit(t, is_null ? "(nil? " : "(not (nil? ");
-    tr_expr(t, n->null_test->arg);
+    tr_expr(t, n->null_test->arg, 0);
     emit(t, is_null ? ")" : "))");
     break;
   }
@@ -339,7 +542,7 @@ static void tr_targets(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
     }
     if (!outs_add(t, o, name))
       return;
-    tr_expr(t, r->val);
+    tr_expr(t, r->val, 0);
   }
 }
 
@@ -449,7 +652,7 @@ static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_stmt_t *stmt) {
   tr_targets(t, s, &outs);
   if (s->where_clause != NULL) {
     emit(t, " where: ");
-    tr_expr(t, s->where_clause);
+    tr_expr(t, s->where_clause, RAY_BOOL);
   }
   tr_sort(t, s, &outs);
 
