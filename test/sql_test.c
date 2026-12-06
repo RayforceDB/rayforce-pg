@@ -134,6 +134,46 @@ int main(void) {
      "(select {from: Trades _c0: (/ Px 2) _c1: (/ Qty 2.0) _c2: (/ 1 Px)})",
      "?column?,?column?,?column?");
 
+  ok("SELECT sym, qty * 2 FROM trades ORDER BY qty * 2 DESC",
+     "(select {from: Trades _c0: Sym _c1: (* Qty 2) desc: _c1})", "Sym,?column?");
+  ok("SELECT DISTINCT sym, ok FROM trades ORDER BY 1 LIMIT 3",
+     "(select {from: (distinct (select {from: Trades _c0: Sym _c1: Ok})) asc: "
+     "_c0 take: 3})",
+     "Sym,Ok");
+  ok("SELECT count(*), sum(qty), avg(px) AS a, min(day), max(ts), "
+     "count(DISTINCT sym) FROM trades WHERE qty > 5",
+     "(select {from: (select {from: Trades _a0: (count Sym) _a1: (sum Qty) _a2: "
+     "(avg Px) _a3: (min Day) _a4: (max Ts) _a5: (count (distinct Sym)) where: "
+     "(> Qty 5)}) _c0: _a0 _c1: _a1 _c2: _a2 _c3: _a3 _c4: _a4 _c5: _a5})",
+     "count,sum,a,min,max,count");
+  ok("SELECT sum(qty) + 1, sym, sum(qty) FROM trades GROUP BY sym "
+     "HAVING sum(qty) > 10 AND count(*) > 0 ORDER BY sum(qty) DESC, sym LIMIT 2",
+     "(select {from: (select {from: Trades by: {_g0: Sym} _a0: (sum Qty) _a1: "
+     "(count Sym)}) _c0: (+ _a0 1) _c1: _g0 _c2: _a0 where: (and (> _a0 10) (> "
+     "_a1 0)) desc: _c2 asc: _c1 take: 2})",
+     "?column?,Sym,sum");
+  ok("SELECT ok, qty * 2 AS d, count(*) FROM trades GROUP BY 1, d ORDER BY 3",
+     "(select {from: (select {from: Trades by: {_g0: Ok _g1: (* Qty 2)} _a0: "
+     "(count Sym)}) _c0: _g0 _c1: _g1 _c2: _a0 asc: _c2})",
+     "Ok,d,count");
+  ok("SELECT sym FROM trades GROUP BY sym",
+     "(select {from: (select {from: Trades by: {_g0: Sym}}) _c0: _g0})", "Sym");
+
+  bad("SELECT sym, qty, count(*) FROM trades GROUP BY sym", "42803", "\"Qty\" must");
+  bad("SELECT sym FROM trades WHERE sum(qty) > 1", "42803", "not allowed here");
+  bad("SELECT sum(count(*)) FROM trades", "42803", "not allowed here");
+  bad("SELECT sym FROM trades GROUP BY 3", "42P10", "GROUP BY position 3");
+  ok("SELECT sym FROM trades GROUP BY sym, ok ORDER BY max(px) DESC, ok",
+     "(select {from: (select {from: Trades by: {_g0: Sym _g1: Ok} _a0: (max "
+     "Px)}) _c0: _g0 desc: _a0 asc: _g1})",
+     "Sym");
+  bad("SELECT sym FROM trades GROUP BY sym ORDER BY max(px) + 1", "0A000",
+      "not in the select list");
+  bad("SELECT DISTINCT sym FROM trades GROUP BY sym ORDER BY max(px)", "0A000",
+      "not in the select list");
+  bad("SELECT sum(qty) OVER () FROM trades", "0A000", "window function");
+  bad("SELECT sum(qty) FILTER (WHERE ok) FROM trades", "0A000", "aggregate form");
+  bad("SELECT *, count(*) FROM trades", "0A000", "* in a grouped");
   bad("SELECT sym FROM trades WHERE day = 'tomorrow'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = '2026-13-01'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE ts = '2026-07-10 25:00'", "22007", "timestamp");
@@ -152,13 +192,13 @@ int main(void) {
   bad("SELECT sym FROM trades ORDER BY 4", "42P10", "position 4");
   bad("SELECT sym FROM trades ORDER BY qty NULLS LAST", "0A000", "NULLS LAST");
   bad("SELECT sym FROM trades ORDER BY qty + 1", "0A000", "ORDER BY an expr");
+  bad("SELECT DISTINCT sym FROM trades ORDER BY qty", "0A000", "ORDER BY an expr");
   bad("SELECT sym FROM trades OFFSET 2", "0A000", "OFFSET without LIMIT");
   bad("SELECT sym FROM trades LIMIT qty", "0A000", "LIMIT takes");
   bad("SELECT 1", "0A000", "SELECT without FROM");
-  bad("SELECT upper(sym) FROM trades", "0A000", "FuncCall");
+  bad("SELECT upper(sym) FROM trades", "0A000", "function upper");
   bad("SELECT NULL FROM trades", "0A000", "NULL literal");
-  bad("SELECT sym, count(*) FROM trades GROUP BY sym", "0A000", "GROUP BY");
-  bad("SELECT DISTINCT sym FROM trades", "0A000", "DISTINCT");
+  bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
   bad("SELECT * FROM trades, dup", "0A000", "more than one table");
   bad("SELECT * FROM trades JOIN dup ON true", "0A000", "JoinExpr");
   bad("INSERT INTO trades VALUES (1)", "0A000", "InsertStmt");
