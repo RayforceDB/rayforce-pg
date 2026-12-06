@@ -44,6 +44,8 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -82,6 +84,8 @@ typedef struct {
 
 typedef struct {
   int fd; /* -1: free slot */
+  SSL *ssl;   /* NULL: the connection is not encrypted */
+  short want; /* what TLS waits for, POLLIN or POLLOUT, to go on; 0: nothing */
   int state;
   char *user;
   int64_t ipc; /* connection to rayforce, -1 before login */
@@ -200,7 +204,13 @@ static void drop_portals(client_t *c) {
     drop_portal(c, 0);
 }
 
+static SSL_CTX *tls; /* NULL: TLS is not offered */
+
 static void client_close(client_t *c) {
+  if (c->ssl != NULL) {
+    SSL_shutdown(c->ssl); /* says goodbye if it can; the answer is not awaited */
+    SSL_free(c->ssl);
+  }
   drop_portals(c);
   while (c->nstmts > 0)
     drop_stmt(c, 0);
@@ -261,6 +271,18 @@ static void login_failed(client_t *c, int64_t code) {
 static void on_startup(client_t *c, const rpg_startup_t *s) {
   switch (s->kind) {
   case RPG_SSL_REQUEST:
+    if (tls != NULL && c->ssl == NULL) {
+      /* The one byte of the answer goes out before the handshake, in the
+       * clear; a socket this new takes it at once. */
+      if (send(c->fd, "S", 1, 0) != 1 || (c->ssl = SSL_new(tls)) == NULL ||
+          SSL_set_fd(c->ssl, c->fd) != 1) {
+        c->closing = true;
+        return;
+      }
+      SSL_set_accept_state(c->ssl);
+      return;
+    }
+    /* fall through */
   case RPG_GSSENC_REQUEST:
     rpg_put_u8(&c->out, 'N');
     return;
@@ -830,8 +852,14 @@ static void client_process(client_t *c) {
     if (c->state == ST_STARTUP) {
       rpg_startup_t s;
       rc = rpg_read_startup(c->in.data + off, c->in.len - off, &s, &used);
-      if (rc == RPG_OK)
+      if (rc == RPG_OK) {
+        bool plain = c->ssl == NULL;
         on_startup(c, &s);
+        /* Bytes sent in the clear behind the request for TLS are not the
+         * client's: someone in between put them there. */
+        if (plain && c->ssl != NULL && off + used != c->in.len)
+          c->closing = true;
+      }
     } else {
       rpg_msg_t m;
       rc = rpg_read_msg(c->in.data + off, c->in.len - off, &m, &used);
@@ -848,23 +876,64 @@ static void client_process(client_t *c) {
   c->in.len -= off;
 }
 
+/* recv and send, through TLS when the connection has it. TLS that must
+ * wait says so in c->want and fails with EAGAIN. */
+static ssize_t tls_result(client_t *c, int n) {
+  if (n > 0)
+    return n;
+  switch (SSL_get_error(c->ssl, n)) {
+  case SSL_ERROR_WANT_READ:
+    c->want = POLLIN;
+    errno = EAGAIN;
+    return -1;
+  case SSL_ERROR_WANT_WRITE:
+    c->want = POLLOUT;
+    errno = EAGAIN;
+    return -1;
+  case SSL_ERROR_ZERO_RETURN:
+    return 0;
+  default:
+    ERR_clear_error();
+    errno = ECONNRESET;
+    return -1;
+  }
+}
+
+static ssize_t client_recv(client_t *c, uint8_t *buf, size_t cap) {
+  if (c->ssl == NULL)
+    return recv(c->fd, buf, cap, 0);
+  return tls_result(c, SSL_read(c->ssl, buf, (int)cap));
+}
+
+static ssize_t client_send(client_t *c, const uint8_t *buf, size_t len) {
+  if (c->ssl == NULL)
+    return send(c->fd, buf, len, 0);
+  return tls_result(c, SSL_write(c->ssl, buf, len > INT32_MAX ? INT32_MAX : (int)len));
+}
+
 /* false: the connection is gone. */
 static bool client_read(client_t *c) {
   uint8_t chunk[65536];
-  ssize_t n = recv(c->fd, chunk, sizeof chunk, 0);
-  if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
-    return false;
-  if (n > 0) {
-    rpg_put_bytes(&c->in, chunk, (size_t)n);
-    client_process(c);
-  }
+  ssize_t n;
+  c->want = 0;
+  /* TLS holds what it has decrypted where poll cannot see it: take it all. */
+  do {
+    n = client_recv(c, chunk, sizeof chunk);
+    if (n == 0 ||
+        (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+      return false;
+    if (n > 0) {
+      rpg_put_bytes(&c->in, chunk, (size_t)n);
+      client_process(c);
+    }
+  } while (n > 0 && c->ssl != NULL && !c->closing);
   return !c->in.oom && !c->out.oom;
 }
 
 /* false: the connection is gone, or done. */
 static bool client_write(client_t *c) {
   while (c->sent < c->out.len) {
-    ssize_t n = send(c->fd, c->out.data + c->sent, c->out.len - c->sent, 0);
+    ssize_t n = client_send(c, c->out.data + c->sent, c->out.len - c->sent);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
       return true;
     if (n < 0 && errno != EINTR)
@@ -936,26 +1005,47 @@ static bool split_addr(const char *arg, const char *default_host, char *host,
 
 int main(int argc, char **argv) {
   const char *listen_arg = "127.0.0.1:5432";
+  const char *cert = NULL, *key = NULL;
   int opt;
-  while ((opt = getopt(argc, argv, "l:")) != -1) {
-    if (opt != 'l')
-      argc = 0;
-    else
+  while ((opt = getopt(argc, argv, "l:c:k:")) != -1) {
+    if (opt == 'l')
       listen_arg = optarg;
+    else if (opt == 'c')
+      cert = optarg;
+    else if (opt == 'k')
+      key = optarg;
+    else
+      argc = 0;
   }
   char listen_host[256];
   const char *listen_port, *port;
-  if (argc - optind != 1 ||
+  if (argc - optind != 1 || (cert == NULL) != (key == NULL) ||
       !split_addr(listen_arg, "127.0.0.1", listen_host, sizeof listen_host,
                   &listen_port) ||
       !split_addr(argv[optind], "127.0.0.1", ray_host, sizeof ray_host, &port)) {
     fprintf(stderr,
-            "usage: rayforce-pg [-l [HOST:]PORT] [HOST:]PORT\n"
+            "usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [HOST:]PORT\n"
             "  -l [HOST:]PORT  listen for PostgreSQL clients (default 127.0.0.1:5432)\n"
+            "  -c CERT -k KEY  offer TLS with this certificate chain and key (PEM)\n"
             "  [HOST:]PORT     the rayforce server (default host 127.0.0.1)\n");
     return 2;
   }
   ray_port = (uint16_t)atoi(port);
+
+  if (cert != NULL) {
+    tls = SSL_CTX_new(TLS_server_method());
+    if (tls == NULL || SSL_CTX_set_min_proto_version(tls, TLS1_2_VERSION) != 1 ||
+        SSL_CTX_use_certificate_chain_file(tls, cert) != 1 ||
+        SSL_CTX_use_PrivateKey_file(tls, key, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_check_private_key(tls) != 1) {
+      fprintf(stderr, "rayforce-pg: cannot use the certificate %s with the key %s\n",
+              cert, key);
+      return 1;
+    }
+    /* `out` may grow, and so move, between two tries at one write. */
+    SSL_CTX_set_mode(tls, SSL_MODE_ENABLE_PARTIAL_WRITE |
+                              SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+  }
 
   signal(SIGPIPE, SIG_IGN);
   char *rt_argv[] = {argv[0], "-c", "1", NULL};
@@ -980,7 +1070,9 @@ int main(int argc, char **argv) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
       fds[i + 1].fd = clients[i].fd; /* a negative fd is skipped */
       fds[i + 1].events =
-          (short)(POLLIN | (clients[i].sent < clients[i].out.len ? POLLOUT : 0));
+          clients[i].want != 0
+              ? clients[i].want
+              : (short)(POLLIN | (clients[i].sent < clients[i].out.len ? POLLOUT : 0));
     }
     if (poll(fds, MAX_CLIENTS + 1, -1) < 0) {
       if (errno == EINTR)
@@ -993,7 +1085,8 @@ int main(int argc, char **argv) {
       if (c->fd < 0 || fds[i + 1].revents == 0)
         continue;
       bool alive = true;
-      if (fds[i + 1].revents & POLLIN)
+      /* under TLS a read may be what waited for the socket to take bytes */
+      if (fds[i + 1].revents & (POLLIN | (c->ssl != NULL ? POLLOUT : 0)))
         alive = client_read(c);
       else if (fds[i + 1].revents & (POLLERR | POLLHUP))
         alive = false;

@@ -27,6 +27,9 @@ CC     ?= cc
 CFLAGS ?= -O2
 FLAGS   = $(CFLAGS) -std=c17 -Wall -Wextra -Werror -Ilib -I$(CORE)/include -I$(PG_QUERY) -I$(PG_QUERY)/vendor
 LIBS    = -lm
+# The service alone needs OpenSSL, for TLS.
+SSL_CFLAGS ?= $(shell pkg-config --cflags openssl 2>/dev/null)
+SSL_LIBS   ?= $(shell pkg-config --libs openssl 2>/dev/null || echo -lssl -lcrypto)
 ifeq ($(UNAME_S),Linux)
   LIBS += -lpthread
 endif
@@ -56,7 +59,7 @@ rayforce-pg: build/rayforce-pg
 
 build/rayforce-pg: server/main.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
 	@mkdir -p build
-	$(CC) $(FLAGS) -o $@ server/main.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+	$(CC) $(FLAGS) $(SSL_CFLAGS) -o $@ server/main.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS) $(SSL_LIBS)
 
 build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB)
 	@mkdir -p build
