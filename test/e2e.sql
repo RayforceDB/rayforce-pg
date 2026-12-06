@@ -6,4 +6,7 @@ SELECT nope FROM trades;
 SELECT * FROM nope;
 SELECT sym FROM trades FOR UPDATE;
 SELEC;
+\dt
+\dn
+SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'Trades' AND ordinal_position < 3;
 BEGIN;

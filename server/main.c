@@ -34,6 +34,7 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 
+#include "rpg_catalog.h"
 #include "rpg_sql.h"
 #include "rpg_types.h"
 #include "rpg_wire.h"
@@ -120,6 +121,8 @@ static char *sym_dup(int64_t id) {
 static void schema_free(rpg_schema_t *s) {
   for (int i = 0; i < s->ntables; i++) {
     const rpg_table_t *t = &s->tables[i];
+    if (t->schema != NULL)
+      continue; /* the catalog's own */
     for (int c = 0; c < t->ncols; c++)
       free((char *)t->cols[c].name);
     free((rpg_column_t *)t->cols);
@@ -129,7 +132,9 @@ static void schema_free(rpg_schema_t *s) {
   memset(s, 0, sizeof *s);
 }
 
-/* Ask rayforce for its tables. An owned error, or NULL with `out` filled. */
+/* Ask rayforce for its tables, and set the catalog's, in this process, to
+ * describe them. An owned error, or NULL with `out` filled: rayforce's
+ * tables and then the catalog's. */
 static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
   memset(out, 0, sizeof *out);
   ray_t *q = ray_str(SCHEMA_QUERY, sizeof SCHEMA_QUERY - 1);
@@ -137,13 +142,8 @@ static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
   ray_release(q);
   if (RAY_IS_ERR(r))
     return r;
-  if (r->type != RAY_LIST) { /* no tables: an empty vector */
-    ray_release(r);
-    return NULL;
-  }
-
-  int n = (int)ray_len(r);
-  rpg_table_t *tables = calloc((size_t)n + 1, sizeof *tables);
+  int n = r->type == RAY_LIST ? (int)ray_len(r) : 0; /* no tables: an empty vector */
+  rpg_table_t *tables = calloc((size_t)(n + rpg_catalog_ntables), sizeof *tables);
   bool ok = tables != NULL;
   out->tables = tables;
   for (int i = 0; ok && i < n; i++) {
@@ -164,11 +164,40 @@ static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
     }
   }
   ray_release(r);
+  rpg_buf_t def = {0};
+  if (ok) {
+    rpg_put_bytes(&def, "(do ", 4);
+    rpg_catalog_define(out, &def);
+    rpg_put_bytes(&def, "0)", 3);
+    ok = !def.oom;
+  }
   if (!ok) {
+    rpg_buf_free(&def);
     schema_free(out);
     return ray_error("oom", "out of memory reading the schema");
   }
+  ray_t *set = ray_eval_str((char *)def.data);
+  rpg_buf_free(&def);
+  if (RAY_IS_ERR(set)) {
+    schema_free(out);
+    return set;
+  }
+  ray_release(set);
+  memcpy(tables + n, rpg_catalog_tables,
+         (size_t)rpg_catalog_ntables * sizeof *tables);
+  out->ntables = n + rpg_catalog_ntables;
   return NULL;
+}
+
+/* Evaluate a translated statement where its tables are: the catalog's
+ * here, rayforce's there. */
+static ray_t *evaluate(client_t *c, const rpg_sql_t *stmt) {
+  if (stmt->catalog)
+    return ray_eval_str(stmt->rayfall);
+  ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
+  ray_t *res = ray_ipc_send(c->ipc, src);
+  ray_release(src);
+  return res;
 }
 
 /* ---- Clients ---- */
@@ -419,9 +448,7 @@ static bool run(client_t *c, const rpg_sql_t *stmt) {
     rpg_put_command_complete(&c->out, stmt->tag);
     return true;
   }
-  ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
-  ray_t *res = ray_ipc_send(c->ipc, src);
-  ray_release(src);
+  ray_t *res = evaluate(c, stmt);
   if (RAY_IS_ERR(res)) {
     put_ray_error(c, res);
     return false;
@@ -664,9 +691,7 @@ static bool portal_run(client_t *c, portal_t *p) {
     c->skip = !p->ran;
     return p->ran;
   }
-  ray_t *src = ray_str(p->stmt.rayfall, strlen(p->stmt.rayfall));
-  ray_t *res = ray_ipc_send(c->ipc, src);
-  ray_release(src);
+  ray_t *res = evaluate(c, &p->stmt);
   if (RAY_IS_ERR(res)) {
     put_ray_error(c, res);
     c->skip = true;

@@ -9,4 +9,8 @@ ERROR:  column "nope" does not exist
 ERROR:  relation "nope" does not exist
 ERROR:  FOR UPDATE is not supported
 ERROR:  syntax error at or near "SELEC"
+public|Trades|table|rayforce
+public|rayforce
+Sym|text
+Qty|bigint
 ERROR:  a transaction is not supported
