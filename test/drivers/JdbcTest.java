@@ -1,6 +1,7 @@
 // pgjdbc against rayforce-pg: parameters, prepared statements, metadata of
 // a result, row counts.
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.Date;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -111,6 +112,55 @@ public class JdbcTest {
     try (ResultSet rs = c.getMetaData().getCatalogs()) {
       rs.next();
       same(rs.getString(1), "rayforce");
+    }
+
+    DatabaseMetaData md = c.getMetaData();
+    same(md.getDatabaseProductName(), "PostgreSQL");
+    same(md.getDatabaseMajorVersion(), 17);
+    try (ResultSet rs = md.getSchemas()) {
+      List<String> got = new ArrayList<>();
+      while (rs.next()) {
+        got.add(rs.getString("TABLE_SCHEM"));
+      }
+      same(got, List.of("information_schema", "pg_catalog", "public"));
+    }
+    try (ResultSet rs = md.getTables(null, "public", "%", null)) {
+      List<String> got = new ArrayList<>();
+      while (rs.next()) {
+        got.add(rs.getString("TABLE_NAME"));
+      }
+      same(got, List.of("Odd", "Trades"));
+    }
+    try (ResultSet rs = md.getTables(null, null, "nope%", new String[] {"TABLE", "VIEW"})) {
+      same(rs.next(), false);
+    }
+    try (ResultSet rs = md.getTableTypes()) {
+      same(rs.next(), true);
+    }
+    // rayforce has no keys and no indexes: each list is empty, not an error.
+    try (ResultSet rs = md.getPrimaryKeys(null, null, "Trades")) {
+      same(rs.next(), false);
+    }
+    try (ResultSet rs = md.getIndexInfo(null, null, "Trades", false, false)) {
+      same(rs.next(), false);
+    }
+    try (ResultSet rs = md.getImportedKeys(null, null, "Trades")) {
+      same(rs.next(), false);
+    }
+    try (ResultSet rs = md.getExportedKeys(null, null, "Trades")) {
+      same(rs.next(), false);
+    }
+    // What the driver asks with a window function or a correlated subquery
+    // is refused as such, until rayforce-pg has them.
+    try (ResultSet rs = md.getColumns(null, null, "Trades", null)) {
+      throw new AssertionError("getColumns is answered: test its answer");
+    } catch (SQLException e) {
+      same(e.getSQLState(), "0A000");
+    }
+    try (ResultSet rs = md.getTypeInfo()) {
+      throw new AssertionError("getTypeInfo is answered: test its answer");
+    } catch (SQLException e) {
+      same(e.getSQLState(), "0A000");
     }
 
     // An error is an SQLException with its SQLSTATE, and the connection goes on.
