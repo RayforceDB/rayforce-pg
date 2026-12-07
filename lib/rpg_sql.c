@@ -486,6 +486,7 @@ static bool is_whole(const char *s) {
 }
 
 static bool is_regtype(const PgQuery__TypeName *tn);
+static bool is_regproc(const PgQuery__TypeCast *c);
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
 static bool reads(tr_t *t, bool catalog);
 
@@ -526,6 +527,36 @@ static bool is_text(int8_t type) { return type == RAY_STR || type == RAY_SYM; }
 static bool is_string_const(const PgQuery__Node *n) {
   return n->node_case == PG_QUERY__NODE__NODE_A_CONST && !n->a_const->isnull &&
          n->a_const->val_case == PG_QUERY__A__CONST__VAL_SVAL;
+}
+
+/* The last name of a column reference; NULL when `n` is none. */
+static const char *column_name(const PgQuery__Node *n) {
+  if (n == NULL || n->node_case != PG_QUERY__NODE__NODE_COLUMN_REF ||
+      n->column_ref->n_fields == 0)
+    return NULL;
+  return string_of(n->column_ref->fields[n->column_ref->n_fields - 1]);
+}
+
+/* row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum), by which a
+ * driver numbers the columns of each table: its ORDER BY item, or NULL when
+ * `n` is not that. In this catalog no column is dropped, so the columns of
+ * a table are numbered 1, 2, ... already: the number is attnum itself. */
+static const PgQuery__Node *column_number(const PgQuery__Node *n) {
+  if (n->node_case != PG_QUERY__NODE__NODE_FUNC_CALL || n->func_call->over == NULL)
+    return NULL;
+  const PgQuery__FuncCall *f = n->func_call;
+  const PgQuery__WindowDef *w = f->over;
+  const char *name = func_name(f);
+  if (name == NULL || strcmp(name, "row_number") != 0 || f->n_args != 0 ||
+      w->n_partition_clause != 1 || w->n_order_clause != 1 ||
+      w->order_clause[0]->node_case != PG_QUERY__NODE__NODE_SORT_BY)
+    return NULL;
+  const PgQuery__SortBy *by = w->order_clause[0]->sort_by;
+  const char *part = column_name(w->partition_clause[0]), *ord = column_name(by->node);
+  if (part == NULL || ord == NULL || strcmp(part, "attrelid") != 0 ||
+      strcmp(ord, "attnum") != 0 || by->sortby_dir == PG_QUERY__SORT_BY_DIR__SORTBY_DESC)
+    return NULL;
+  return by->node;
 }
 
 /* CURRENT_CATALOG and CURRENT_SCHEMA, which SQL writes with no brackets:
@@ -603,7 +634,7 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   case PG_QUERY__NODE__NODE_BOOLEAN_TEST:
     return RAY_BOOL;
   case PG_QUERY__NODE__NODE_TYPE_CAST:
-    return is_regtype(n->type_cast->type_name)
+    return is_regtype(n->type_cast->type_name) || is_regproc(n->type_cast)
                ? RAY_STR
                : type_named(n->type_cast->type_name);
   case PG_QUERY__NODE__NODE_COLLATE_CLAUSE:
@@ -637,6 +668,8 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
     return value_function(n) != NULL ? RAY_STR : 0;
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
+    if (column_number(n) != NULL)
+      return RAY_I64;
     const char *agg = agg_name(n);
     const PgQuery__FuncCall *f = n->func_call;
     const char *fn = func_name(f);
@@ -1140,7 +1173,21 @@ static bool is_regtype(const PgQuery__TypeName *tn) {
   return name != NULL && strcmp(name, "regtype") == 0 && tn->n_array_bounds == 0;
 }
 
+/* 'name'::regproc: a function named in text, to be compared with one a
+ * table of the catalog names. */
+static bool is_regproc(const PgQuery__TypeCast *c) {
+  const PgQuery__TypeName *tn = c->type_name;
+  const char *name = tn->n_names ? string_of(tn->names[tn->n_names - 1]) : NULL;
+  return name != NULL && strcmp(name, "regproc") == 0 && tn->n_array_bounds == 0 &&
+         is_string_const(c->arg);
+}
+
 static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
+  if (is_regproc(c)) {
+    const char *name = c->arg->a_const->sval->sval;
+    emit_string(t, strncmp(name, "pg_catalog.", 11) == 0 ? name + 11 : name);
+    return;
+  }
   if (is_regtype(c->type_name)) {
     if (is_int(type_of(t, c->arg)))
       tr_type_name(t, c->arg, NULL);
@@ -1694,6 +1741,12 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
     const PgQuery__FuncCall *f = n->func_call;
     const char *agg = agg_name(n);
+    if (t->res->catalog && column_number(n) != NULL) {
+      emit(t, "(as 'I64 ");
+      tr_expr(t, column_number(n), 0);
+      emit(t, ")");
+      break;
+    }
     if (agg != NULL)
       tr_agg(t, f, agg);
     else
@@ -1828,8 +1881,10 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     if (l->subselect->node_case != PG_QUERY__NODE__NODE_SELECT_STMT ||
         !query_empty(t, l->subselect->select_stmt) || !reads(t, true))
       unsupported(t, "a subquery in an expression");
+    else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK && hint == RAY_BOOL)
+      emit(t, "false"); /* where a condition stands, NULL holds for no row */
     else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK)
-      tr_null(t, type_symbol(hint) != NULL && hint != RAY_BOOL ? hint : RAY_STR);
+      tr_null(t, type_symbol(hint) != NULL ? hint : RAY_STR);
     else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXISTS_SUBLINK ||
              (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__ANY_SUBLINK &&
               l->n_oper_name == 0))
@@ -2239,6 +2294,28 @@ static bool from_empty(const tr_t *t, const PgQuery__Node *n) {
   }
 }
 
+/* Whether a WHERE clause asks for the table a type is the row of, by
+ * oid = typrelid: no type of this catalog is one, so no row is found. */
+static bool no_type_table(const PgQuery__Node *w) {
+  if (w == NULL)
+    return false;
+  if (w->node_case == PG_QUERY__NODE__NODE_BOOL_EXPR &&
+      w->bool_expr->boolop == PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR) {
+    for (size_t i = 0; i < w->bool_expr->n_args; i++)
+      if (no_type_table(w->bool_expr->args[i]))
+        return true;
+    return false;
+  }
+  if (w->node_case != PG_QUERY__NODE__NODE_A_EXPR ||
+      w->a_expr->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || w->a_expr->lexpr == NULL ||
+      op_name(w->a_expr) == NULL || strcmp(op_name(w->a_expr), "=") != 0)
+    return false;
+  const char *l = column_name(w->a_expr->lexpr), *r = column_name(w->a_expr->rexpr);
+  return l != NULL && r != NULL &&
+         ((strcmp(l, "oid") == 0 && strcmp(r, "typrelid") == 0) ||
+          (strcmp(l, "typrelid") == 0 && strcmp(r, "oid") == 0));
+}
+
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s) {
   if (s->op != PG_QUERY__SET_OPERATION__SETOP_NONE)
     return query_empty(t, s->larg) && query_empty(t, s->rarg);
@@ -2246,6 +2323,8 @@ static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s) {
     for (size_t i = 0; i < s->n_target_list; i++)
       if (has_agg(s->target_list[i]->res_target->val))
         return false;
+  if (t->res->catalog && no_type_table(s->where_clause))
+    return true;
   for (size_t i = 0; i < s->n_from_clause; i++)
     if (from_empty(t, s->from_clause[i]))
       return true;
@@ -2576,6 +2655,41 @@ static void tr_join(tr_t *t, const PgQuery__JoinExpr *j) {
   free(rest);
 }
 
+/* The search path as a table, the way pgjdbc writes it to rank the types
+ * by: pg_namespace joined USING (nspname) to current_schemas() spread by
+ * generate_series(), giving nspoid, nspname and r, the schema's place. */
+static bool search_path_table(const PgQuery__SelectStmt *s) {
+  if (s->n_target_list != 3 || s->n_from_clause != 1 || s->where_clause != NULL ||
+      s->from_clause[0]->node_case != PG_QUERY__NODE__NODE_JOIN_EXPR)
+    return false;
+  static const char *const want[] = {"nspoid", "nspname", "r"};
+  for (int i = 0; i < 3; i++) {
+    const PgQuery__ResTarget *rt = s->target_list[i]->res_target;
+    const char *name = rt->name != NULL && *rt->name ? rt->name : column_name(rt->val);
+    if (name == NULL || strcmp(name, want[i]) != 0)
+      return false;
+  }
+  const PgQuery__JoinExpr *j = s->from_clause[0]->join_expr;
+  if (j->jointype != PG_QUERY__JOIN_TYPE__JOIN_INNER || j->n_using_clause != 1 ||
+      strcmp(string_of(j->using_clause[0]), "nspname") != 0 ||
+      j->larg->node_case != PG_QUERY__NODE__NODE_RANGE_VAR ||
+      strcmp(j->larg->range_var->relname, "pg_namespace") != 0 ||
+      j->rarg->node_case != PG_QUERY__NODE__NODE_RANGE_SUBSELECT ||
+      j->rarg->range_subselect->subquery->node_case != PG_QUERY__NODE__NODE_SELECT_STMT)
+    return false;
+  const PgQuery__SelectStmt *in = j->rarg->range_subselect->subquery->select_stmt;
+  if (in->n_from_clause != 1 ||
+      in->from_clause[0]->node_case != PG_QUERY__NODE__NODE_RANGE_FUNCTION)
+    return false;
+  const PgQuery__RangeFunction *f = in->from_clause[0]->range_function;
+  const PgQuery__Node *call = f->n_functions == 1 && f->functions[0]->node_case == PG_QUERY__NODE__NODE_LIST &&
+                                      f->functions[0]->list->n_items > 0
+                                  ? f->functions[0]->list->items[0]
+                                  : NULL;
+  return call != NULL && call->node_case == PG_QUERY__NODE__NODE_FUNC_CALL &&
+         strcmp(func_name(call->func_call), "generate_series") == 0;
+}
+
 /* Write a FROM item as the table it is, and add its entries to the scope. */
 static void tr_from(tr_t *t, const PgQuery__Node *n) {
   if (t->failed)
@@ -2613,6 +2727,16 @@ static void tr_from(tr_t *t, const PgQuery__Node *n) {
       return;
     }
     emit(t, "(xcol ");
+    if (search_path_table(r->subquery->select_stmt)) {
+      /* the one schema of the search path: its oid, its name, its place */
+      char *names[] = {"nspoid", "nspname", "r"};
+      int8_t types[] = {RAY_I32, RAY_STR, RAY_I32};
+      emit(t, "(table [_c0 _c1 _c2] (list (as 'I32 [2200]) (as 'STR [\"public\"]) "
+              "(as 'I32 [1])))");
+      add_query_source(t, r->alias ? r->alias->aliasname : NULL,
+                       &(outs_t){.names = names, .types = types, .n = 3});
+      break;
+    }
     tr_query(t, r->subquery->select_stmt, &o);
     if (!t->failed)
       add_query_source(t, r->alias ? r->alias->aliasname : NULL, &o);

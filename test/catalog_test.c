@@ -174,6 +174,26 @@ int main(void) {
   expect("SELECT udt_schema, column_default IS NULL, is_identity, is_generated "
          "FROM information_schema.columns LIMIT 1",
          "pg_catalog|t|NO|NEVER\n");
+  /* What pgjdbc asks for getColumns and getTypeInfo: the columns of a table
+   * numbered by row_number(), which here is attnum; a type's table, which
+   * no type has; the search path as a table. */
+  expect("SELECT a.attname, row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum) "
+         "FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid WHERE c.relname = 'notes' "
+         "ORDER BY 2",
+         "id|1\nit's \"x\"|2\n");
+  expect("SELECT row_number() OVER (ORDER BY a.attnum) FROM pg_attribute a",
+         "ERROR 0A000 function row_number");
+  expect("SELECT count(*) FROM pg_type t WHERE t.typrelid = 0 OR (SELECT c.relkind = 'c' "
+         "FROM pg_class c WHERE c.oid = t.typrelid)",
+         "13\n");
+  expect("SELECT typname, typinput = 'pg_catalog.array_in'::regproc, typinput FROM pg_type "
+         "WHERE typname IN ('int8', 'date') ORDER BY 1",
+         "date|f|date_in\nint8|f|int8in\n");
+  expect("SELECT sp.nspname, sp.r FROM pg_type LEFT JOIN (select ns.oid as nspoid, ns.nspname, "
+         "r.r from pg_namespace as ns join ( select s.r, (current_schemas(false))[s.r] as "
+         "nspname from generate_series(1, array_upper(current_schemas(false), 1)) as s(r) ) "
+         "as r using ( nspname ) ) as sp ON sp.nspoid = typnamespace WHERE typname = 'int8'",
+         "|\n");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^(a+)$'",
          "ERROR 0A000 the regular expression");
 

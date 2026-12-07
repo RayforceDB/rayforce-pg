@@ -150,17 +150,33 @@ public class JdbcTest {
     try (ResultSet rs = md.getExportedKeys(null, null, "Trades")) {
       same(rs.next(), false);
     }
-    // What the driver asks with a window function or a correlated subquery
-    // is refused as such, until rayforce-pg has them.
+    // The columns of a table, in their order, with the types JDBC maps them to.
     try (ResultSet rs = md.getColumns(null, null, "Trades", null)) {
-      throw new AssertionError("getColumns is answered: test its answer");
-    } catch (SQLException e) {
-      same(e.getSQLState(), "0A000");
+      StringBuilder got = new StringBuilder();
+      while (rs.next()) {
+        got.append(rs.getString("COLUMN_NAME")).append(' ').append(rs.getString("TYPE_NAME"))
+            .append(' ').append(rs.getInt("DATA_TYPE")).append(' ')
+            .append(rs.getInt("ORDINAL_POSITION")).append(' ').append(rs.getString("IS_NULLABLE"))
+            .append(", ");
+        same(rs.getString("TABLE_SCHEM"), "public");
+      }
+      same(got.toString(),
+          "Sym text 12 1 YES, Qty int8 -5 2 YES, Px float8 8 3 YES, Day date 91 4 YES, "
+              + "Ts timestamp 93 5 YES, Ok bool -7 6 YES, Note text 12 7 YES, Id int4 4 8 YES, ");
     }
+    try (ResultSet rs = md.getColumns(null, "public", "%", "Q%")) {
+      same(rs.next(), true);
+      same(rs.getString("COLUMN_NAME"), "Qty");
+      same(rs.next(), false);
+    }
+    // The types there are.
     try (ResultSet rs = md.getTypeInfo()) {
-      throw new AssertionError("getTypeInfo is answered: test its answer");
-    } catch (SQLException e) {
-      same(e.getSQLState(), "0A000");
+      java.util.Set<String> names = new java.util.TreeSet<>();
+      while (rs.next()) {
+        names.add(rs.getString("TYPE_NAME"));
+      }
+      same(names.containsAll(java.util.List.of("bool", "int2", "int4", "int8", "float4",
+          "float8", "text", "date", "time", "timestamp", "uuid")), true);
     }
 
     // An error is an SQLException with its SQLSTATE, and the connection goes on.

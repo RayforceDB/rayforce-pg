@@ -75,7 +75,7 @@ const rpg_table_t rpg_catalog_tables[] = {
      COLS({"oid", I}, {"typname", S}, {"typnamespace", I}, {"typowner", I},
           {"typlen", I}, {"typtype", S}, {"typrelid", I}, {"typelem", I},
           {"typbasetype", I}, {"typtypmod", I}, {"typnotnull", B},
-          {"typcollation", I}),
+          {"typcollation", I}, {"typinput", S}),
      "pg_catalog", false},
     {"pg_am", COLS({"oid", I}, {"amname", S}), "pg_catalog", false},
     {"pg_database",
@@ -212,10 +212,17 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
   row(b, PG_ROLES, ROLE, ROLE_NAME, true, true, true, true, true, -1, "", false, true);
   for (int i = 0; i < rpg_nsettings; i++)
     row(b, PG_SETTINGS, rpg_settings[i].name, rpg_settings[i].value);
-  for (int i = 0; i < NTYPES; i++)
-    row(b, PG_TYPE, (int)types[i].oid, types[i].name, NS_CATALOG, ROLE,
+  for (int i = 0; i < NTYPES; i++) {
+    /* typinput, as PostgreSQL names it: int8in, but date_in */
+    char input[32];
+    const char *n = types[i].name;
+    bool under = strcmp(n, "date") == 0 || strncmp(n, "time", 4) == 0 ||
+                 strcmp(n, "interval") == 0 || strcmp(n, "uuid") == 0;
+    snprintf(input, sizeof input, "%s%sin", n, under ? "_" : "");
+    row(b, PG_TYPE, (int)types[i].oid, n, NS_CATALOG, ROLE,
         (int)rpg_type_len(types[i].oid), types[i].oid == RPG_OID_UNKNOWN ? "p" : "b",
-        0, 0, 0, -1, false, 0);
+        0, 0, 0, -1, false, 0, input);
+  }
 
   for (int i = 0, oid = FIRST_TABLE; i < schema->ntables; i++) {
     const rpg_table_t *t = &schema->tables[i];
