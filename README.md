@@ -133,6 +133,8 @@ Each of these is run by a test.
   of an isolation level, any.
 - `version()`, `current_database()`, `current_schema()`, `CURRENT_CATALOG`
   and `CURRENT_SCHEMA`: the database is `rayforce`, the schema `public`.
+  `current_user`, `session_user`, `user` and `current_role` are
+  `rayforce`, the one role, whoever has logged in.
   `has_table_privilege()` and its kin are true, for nothing is withheld
   from one who has connected; `obj_description()` and `col_description()`
   are NULL, for nothing has a comment.
@@ -161,6 +163,10 @@ Each of these is run by a test.
   none and its query builder has none to offer. What it sends is kept in
   `test/clients/` and replayed, the statements of that transaction outside
   one.
+- DBeaver: what its PostgreSQL plugin asks to connect and to show the
+  databases, schemas, tables, columns, types and roles is answered. The
+  statements are put together from the plugin (DBeaver 26.3) and replayed;
+  the application itself has not been tried.
 
 Types:
 
@@ -293,7 +299,7 @@ and `coverage` on Linux.
 | `test/diff/` | statements that answer as PostgreSQL does, and those known not to |
 | `test/drivers/` | the driver tests |
 | `test/psql/` | what each version of `psql` asks of the catalog |
-| `test/clients/` | what other clients ask to begin with: Metabase |
+| `test/clients/` | what other clients ask to begin with: Metabase, DBeaver |
 | `test/fuzz/` | the fuzzing targets |
 
 ## License
