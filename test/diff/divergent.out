@@ -76,9 +76,9 @@ ERROR:  value "-9223372036854775808" is out of range for type bigint
 -- INSERT INTO edge (k, t) VALUES (20, '00:00:00.000001')
 ERROR:  a time more precise than a millisecond is not supported
 -- INSERT INTO edge (k, ts) VALUES (20, '1600-01-01 00:00:00')
-ERROR:  parse: parse: timestamp year out of representable range at byte 198
+ERROR:  timestamp out of range: "1600-01-01 00:00:00"
 -- INSERT INTO edge (k, ts) VALUES (20, '9999-12-31 00:00:00')
-ERROR:  parse: parse: timestamp year out of representable range at byte 198
+ERROR:  timestamp out of range: "9999-12-31 00:00:00"
 -- INSERT INTO edge (k, d) VALUES (20, '0044-03-15 BC')
 ERROR:  invalid input syntax for type date: "0044-03-15 BC"
 -- INSERT INTO edge (k, f8) VALUES (20, 'NaN')

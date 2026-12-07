@@ -298,6 +298,15 @@ int main(void) {
   bad("SELECT sym FROM trades WHERE day = '2023-02-29'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = '2026-04-31'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE ts = '2100-02-29 10:00'", "22007", "timestamp");
+  /* There is no year 0, and a timestamp is within 292 years of 2000. */
+  bad("SELECT sym FROM trades WHERE day = '0000-06-01'", "22007", "type date");
+  bad("SELECT sym FROM trades WHERE ts = '1600-01-01 00:00'", "22008", "out of range");
+  bad("SELECT sym FROM trades WHERE ts = '2292-04-11 00:00'", "22008", "out of range");
+  bad("SELECT sym FROM trades WHERE ts = '1707-09-22 23:00'", "22008", "out of range");
+  ok("SELECT sym FROM trades WHERE ts = '2292-04-10 23:00' OR ts = '1707-09-23'",
+     "(select {from: Trades _c0: Sym where: (or (== Ts 2292.04.10D23:00:00.000000000) (== Ts "
+     "1707.09.23D00:00:00.000000000))})",
+     "Sym");
   ok("SELECT sym FROM trades WHERE day = '2024-02-29'",
      "(select {from: Trades _c0: Sym where: (== Day 2024.02.29)})", "Sym");
   bad("SELECT sym FROM trades WHERE ts = '2026-07-10 25:00'", "22007", "timestamp");

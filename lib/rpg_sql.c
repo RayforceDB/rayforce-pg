@@ -731,8 +731,8 @@ static bool digits(const char **s, int n, int *out) {
 static bool date_text(const char **s, char *out, size_t cap) {
   int y, m, d;
   if (!digits(s, 4, &y) || *(*s)++ != '-' || !digits(s, 2, &m) ||
-      *(*s)++ != '-' || !digits(s, 2, &d) || m < 1 || m > 12 || d < 1)
-    return false;
+      *(*s)++ != '-' || !digits(s, 2, &d) || y < 1 || m < 1 || m > 12 || d < 1)
+    return false; /* there is no year 0 */
   /* rayforce reads the 31st of February as a day of March */
   bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
   if (d > (m == 2 ? 28 + leap : 30 + ((m + (m > 7)) & 1)))
@@ -824,6 +824,17 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
         ok = time_text(&p, 9, b, sizeof b);
       }
       skip_zone(&p);
+      /* A timestamp is nanoseconds from the year 2000 in 64 bits: some 292
+       * years either way. */
+      int y = atoi(a), m = atoi(a + 5), d = atoi(a + 8);
+      long long era = (y - (m <= 2)) / 400, yoe = (y - (m <= 2)) - era * 400;
+      long long days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 +
+                       (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1 - 730425;
+      long long secs = days * 86400 + atoi(b) * 3600 + atoi(b + 3) * 60 + atoi(b + 6);
+      if (ok && *p == '\0' && (secs > 9223372036LL || days < -106751)) { /* whole days, before 2000 */
+        fail(t, "22008", "timestamp out of range: \"%s\"", s);
+        return;
+      }
       if (ok && *p == '\0') {
         emit(t, a);
         emit(t, "D");
