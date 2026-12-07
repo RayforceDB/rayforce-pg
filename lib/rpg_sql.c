@@ -703,7 +703,13 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
     fail(t, RPG_BAD_DATETIME, "invalid input syntax for type date: \"%s\"", s);
     return;
   case RAY_TIME:
-    if (time_text(&p, 3, b, sizeof b) && *p == '\0') {
+    if (time_text(&p, 9, b, sizeof b) && *p == '\0') {
+      /* rayforce keeps a time to the millisecond */
+      if (strcmp(b + 12, "000000") != 0) {
+        unsupported(t, "a time more precise than a millisecond");
+        return;
+      }
+      b[12] = '\0';
       emit(t, b);
       return;
     }
