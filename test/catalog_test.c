@@ -156,6 +156,9 @@ int main(void) {
   expect("SELECT relname FROM pg_class WHERE relname ~ '$' ORDER BY 1",
          "Trades\nnotes\n");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^$'", "");
+  expect("SELECT relname FROM pg_class WHERE relname ~ '^(trades|n.*)$' ORDER BY 1",
+         "Trades\nnotes\n");
+  expect("SELECT relname FROM pg_class WHERE relname !~ '^pg_|ote' ORDER BY 1", "Trades\n");
   /* A UNION with a table that is always empty; what a client asks of
    * privileges and comments. */
   expect("SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' UNION "
@@ -171,7 +174,7 @@ int main(void) {
   expect("SELECT udt_schema, column_default IS NULL, is_identity, is_generated "
          "FROM information_schema.columns LIMIT 1",
          "pg_catalog|t|NO|NEVER\n");
-  expect("SELECT relname FROM pg_class WHERE relname ~ '^(a|b)$'",
+  expect("SELECT relname FROM pg_class WHERE relname ~ '^(a+)$'",
          "ERROR 0A000 the regular expression");
 
   /* What psql asks to describe one table: about it, its columns, and then

@@ -1332,6 +1332,51 @@ static void tr_const(tr_t *t, const PgQuery__AConst *c, int8_t hint) {
   }
 }
 
+/* One alternative of a regular expression, as a glob ended by a NUL; false
+ * when it is more than a glob can say. `whole`: it is anchored at both
+ * ends from outside. */
+static bool regex_glob(const char *s, size_t n, bool whole, rpg_buf_t *glob) {
+  bool head = whole || (n > 0 && s[0] == '^');
+  bool tail = whole || (n > (size_t)head && s[n - 1] == '$' &&
+                        (n - (size_t)head < 2 || s[n - 2] != '\\'));
+  if (!whole) {
+    s += head;
+    n -= (size_t)head + (size_t)tail;
+    if (n >= 2 && s[0] == '(' && s[n - 1] == ')' && head && tail) {
+      s++;
+      n -= 2;
+    }
+  }
+  bool ok = true;
+  if (!head)
+    rpg_put_bytes(glob, "*", 1);
+  for (size_t i = 0; ok && i < n; i++) {
+    char c = s[i];
+    if (c == '.' && i + 1 < n && s[i + 1] == '*') {
+      rpg_put_bytes(glob, "*", 1);
+      i++;
+    } else if (c == '.') {
+      rpg_put_bytes(glob, "?", 1);
+    } else if (c == '\\' && i + 1 < n && ispunct((unsigned char)s[i + 1])) {
+      c = s[++i];
+      if (strchr("*?[", c) != NULL) {
+        char esc[] = {'[', c, ']'};
+        rpg_put_bytes(glob, esc, 3);
+      } else {
+        rpg_put_bytes(glob, &c, 1);
+      }
+    } else if (strchr("\\()[]{}|+?*^$", c) != NULL) {
+      ok = false;
+    } else {
+      rpg_put_bytes(glob, &c, 1);
+    }
+  }
+  if (!tail)
+    rpg_put_bytes(glob, "*", 1);
+  rpg_put_bytes(glob, "", 1);
+  return ok;
+}
+
 /* x ~ 'pattern': a regular expression rayforce can match as a glob, which
  * is one of literal text, `.` and `.*`, anchored or not, the whole of it
  * in one group or none. In the catalog a pattern with no capital letter
@@ -1340,63 +1385,65 @@ static void tr_regex(tr_t *t, const PgQuery__AExpr *e, bool negated) {
   const PgQuery__Node *pat = e->rexpr;
   if (pat->node_case == PG_QUERY__NODE__NODE_COLLATE_CLAUSE)
     pat = pat->collate_clause->arg;
-  if (!is_string_const(pat)) {
+  const char *s = "";
+  if (pat->node_case == PG_QUERY__NODE__NODE_PARAM_REF) {
+    /* described before its value is known: the value stands here as a
+     * constant when the statement is run */
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    tr_param(t, pat->param_ref, RAY_STR);
+    rpg_buf_t unused = swap_out(t, saved);
+    rpg_buf_free(&unused);
+    if (t->failed)
+      return;
+  } else if (!is_string_const(pat)) {
     unsupported(t, "a regular expression that is not a constant");
     return;
+  } else {
+    s = pat->a_const->sval->sval;
   }
-  const char *s = pat->a_const->sval->sval;
   size_t n = strlen(s);
-  bool head = n > 0 && s[0] == '^';
-  bool tail = n > (size_t)head && s[n - 1] == '$' &&
-              (n - (size_t)head < 2 || s[n - 2] != '\\');
-  s += head;
-  n -= (size_t)head + (size_t)tail;
-  if (n >= 2 && s[0] == '(' && s[n - 1] == ')' && head && tail) {
-    s++;
-    n -= 2;
+  /* ^(a|b)$ is each of a and b, whole; a|b without the brackets is each
+   * with its own anchors. */
+  bool whole = n >= 4 && s[0] == '^' && s[1] == '(' && s[n - 2] == ')' && s[n - 1] == '$';
+  if (whole) {
+    s += 2;
+    n -= 4;
   }
-  rpg_buf_t glob = {0};
-  bool ok = true;
-  if (!head)
-    rpg_put_bytes(&glob, "*", 1);
-  for (size_t i = 0; ok && i < n; i++) {
-    char c = s[i];
-    if (c == '.' && i + 1 < n && s[i + 1] == '*') {
-      rpg_put_bytes(&glob, "*", 1);
-      i++;
-    } else if (c == '.') {
-      rpg_put_bytes(&glob, "?", 1);
-    } else if (c == '\\' && i + 1 < n && ispunct((unsigned char)s[i + 1])) {
-      c = s[++i];
-      if (strchr("*?[", c) != NULL) {
-        char esc[] = {'[', c, ']'};
-        rpg_put_bytes(&glob, esc, 3);
-      } else {
-        rpg_put_bytes(&glob, &c, 1);
-      }
-    } else if (strchr("\\()[]{}|+?*^$", c) != NULL) {
-      ok = false;
-    } else {
-      rpg_put_bytes(&glob, &c, 1);
-    }
+  bool folded = false, ok = true;
+  rpg_buf_t globs = {0}; /* each ended by a NUL */
+  int nglobs = 0;
+  for (size_t at = 0; ok && at <= n;) {
+    size_t len = 0;
+    while (at + len < n && !(s[at + len] == '|' && (len == 0 || s[at + len - 1] != '\\')))
+      len++;
+    ok = regex_glob(s + at, len, whole, &globs);
+    nglobs++;
+    at += len + 1;
   }
-  if (!tail)
-    rpg_put_bytes(&glob, "*", 1);
-  rpg_put_bytes(&glob, "", 1);
   if (!ok) {
     fail(t, RPG_UNSUPPORTED, "the regular expression \"%s\" is not supported",
          pat->a_const->sval->sval);
-  } else if (glob.oom) {
+  } else if (globs.oom) {
     fail(t, RPG_OOM, "out of memory");
   } else {
-    bool folded = t->res->catalog && name_is_folded((char *)glob.data);
-    EMIT(t, negated ? "(not (like " : "(like ", folded ? "(lower " : "");
-    tr_expr(t, e->lexpr, RAY_STR);
-    emit(t, folded ? ") " : " ");
-    emit_string(t, (char *)glob.data);
-    emit(t, negated ? "))" : ")");
+    const char *g = (char *)globs.data;
+    for (int i = 0; i < nglobs; i++, g += strlen(g) + 1)
+      folded = folded || (t->res->catalog && name_is_folded(g));
+    char *x = capture(t, e->lexpr, RAY_STR);
+    g = (char *)globs.data;
+    emit(t, negated ? "(not " : "");
+    for (int i = 0; x != NULL && i < nglobs; i++, g += strlen(g) + 1) {
+      EMIT(t, i + 1 < nglobs ? "(or " : "", "(like ", folded ? "(lower " : "", x,
+           folded ? ") " : " ");
+      emit_string(t, g);
+      emit(t, i + 1 < nglobs ? ") " : ")");
+    }
+    for (int i = 1; i < nglobs; i++)
+      emit(t, ")");
+    emit(t, negated ? ")" : "");
+    free(x);
   }
-  rpg_buf_free(&glob);
+  rpg_buf_free(&globs);
 }
 
 static void tr_op(tr_t *t, const PgQuery__AExpr *e) {

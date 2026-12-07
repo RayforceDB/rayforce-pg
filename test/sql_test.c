@@ -458,6 +458,10 @@ int main(void) {
   bad("SELECT format('%I', sym) FROM trades", "0A000", "anything but %s");
   bad("SELECT format('%s', qty) FROM trades", "0A000", "not text");
   bad("SELECT format('%s', sym, sym) FROM trades", "0A000", "more values");
+  ok("SELECT sym FROM trades WHERE sym ~ '^A|B$|C' AND sym !~ '^(x|y.*)$'",
+     "(select {from: Trades _c0: Sym where: (and (or (like Sym \"A*\") (or (like Sym \"*B\") "
+     "(like Sym \"*C*\"))) (not (or (like Sym \"x\") (like Sym \"y*\"))))})",
+     "Sym");
   bad("DROP TABLE nope", "42P01", "table \"nope\" does not exist");
   bad("DROP INDEX i", "0A000", "anything but a table");
   bad("INSERT INTO dup VALUES (1, 2, 3)", "42601", "more expressions");
@@ -574,6 +578,8 @@ int main(void) {
             (int8_t[]){RAY_SYM, RAY_I64, RAY_BOOL}, 3, NULL, 0);
   describes("SELECT sym FROM trades WHERE sym LIKE $1::VARCHAR LIMIT $2::INTEGER",
             (int8_t[]){RAY_STR, RAY_I64}, 2, (int8_t[]){RAY_SYM}, 1);
+  describes("SELECT sym FROM trades WHERE sym !~ $1", (int8_t[]){RAY_STR}, 1,
+            (int8_t[]){RAY_SYM}, 1);
   /* A time cut short at its hour: found by fuzzing, which read past it. */
   bad("SELECT sym FROM trades WHERE ts >= '2026-07-10 09'", "22007", "type timestamp");
   bad("SELECT sym FROM trades WHERE tm = '09'", "22007", "type time");

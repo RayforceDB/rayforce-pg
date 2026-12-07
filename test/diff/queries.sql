@@ -68,6 +68,7 @@ WITH x AS (SELECT sym FROM syms WHERE lot > 8) SELECT a.sym, b.sym FROM x a JOIN
 SELECT sym, qty FROM trades WHERE id < 3 UNION ALL SELECT sym, qty FROM trades WHERE id > 2 AND qty IS NOT NULL ORDER BY qty DESC, 1 LIMIT 3
 SELECT id FROM trades WHERE ok UNION ALL SELECT id FROM trades UNION ALL SELECT id FROM trades WHERE id < 0 ORDER BY 1 OFFSET 2
 SELECT format('%s-%s%%', sym, 'x') FROM trades WHERE sym IS NOT NULL ORDER BY 1
+SELECT id FROM trades WHERE sym ~ '^A|OG$' AND sym !~ '^(MSFT|X.*)$' ORDER BY 1
 # A query over a query, with its columns in another order, or made anew.
 SELECT t.b, t.a FROM (SELECT sym AS a, qty AS b FROM trades) t ORDER BY 1, 2
 SELECT 1 AS one, t.b + 1 AS c, t.a FROM (SELECT sym AS a, qty AS b FROM trades) t ORDER BY 2, 3
