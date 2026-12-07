@@ -1,0 +1,45 @@
+# One statement per line. Each answers otherwise than PostgreSQL does, for a
+# reason given here and in the README; divergent.out has the answers.
+#
+# NULL is a value like another: it equals itself, is less than any other and
+# is counted.
+SELECT k FROM edge WHERE i2 = i2 ORDER BY k
+SELECT k FROM edge WHERE i2 < 0 ORDER BY k
+SELECT k FROM edge WHERE d < '1970-01-01' ORDER BY k
+SELECT count(i2), count(s), count(*) FROM edge
+SELECT k FROM edge WHERE i2 <> 1 ORDER BY k
+SELECT a.k, b.k FROM edge a JOIN edge b ON a.i2 = b.i2 AND a.k < b.k WHERE a.k > 5 ORDER BY 1, 2
+SELECT k FROM edge ORDER BY i2, k
+SELECT k FROM edge ORDER BY i2 DESC, k
+# An empty string is NULL.
+SELECT '' IS NULL, octet_length('')
+INSERT INTO edge (k, s) VALUES (30, ''); SELECT k, s IS NULL FROM edge WHERE k = 30
+# bool and uuid have no NULL.
+INSERT INTO ids VALUES (9, NULL, true)
+INSERT INTO ids (k, u) VALUES (9, 'e49a3eb4-5a61-488a-a195-b430d0cce14d')
+# Integers do not overflow into an error: int2 wraps, int4 widens, int8
+# runs into NULL.
+SELECT i2 + i2, i4 + 1, i8 + 1 FROM edge WHERE k = 1
+# The least value of an integer type is its NULL, and is refused.
+INSERT INTO edge (k, i2) VALUES (20, -32768)
+INSERT INTO edge (k, i4) VALUES (20, -2147483648)
+INSERT INTO edge (k, i8) VALUES (20, -9223372036854775808)
+# Division by zero is NULL.
+SELECT k, 1 / i4, f8 / 0 FROM edge WHERE k = 3
+# A number with a decimal point is float8, not numeric.
+SELECT 0.1 + 0.2, 1.10, 10 / 4.0
+SELECT avg(i2) FROM edge WHERE k < 6
+# A time is kept to the millisecond, a timestamp between 1708 and 2262.
+INSERT INTO edge (k, t) VALUES (20, '00:00:00.000001')
+INSERT INTO edge (k, ts) VALUES (20, '1600-01-01 00:00:00')
+INSERT INTO edge (k, ts) VALUES (20, '9999-12-31 00:00:00')
+INSERT INTO edge (k, d) VALUES (20, '0044-03-15 BC')
+# NaN and Infinity are refused.
+INSERT INTO edge (k, f8) VALUES (20, 'NaN')
+SELECT 'Infinity'::float8
+# upper() and lower() change the letters of ASCII alone.
+SELECT upper(s), lower('ЮНИКОД Abc') FROM edge WHERE k = 8
+# There are no transactions.
+BEGIN
+# Nothing of the above was stored.
+SELECT count(*) FROM edge WHERE k = 20

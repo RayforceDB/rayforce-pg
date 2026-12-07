@@ -1,6 +1,7 @@
 #!/bin/sh
 # Differential: every statement of test/diff/queries.sql answers the same
-# from PostgreSQL and from rayforce-pg.
+# from PostgreSQL and from rayforce-pg, and every one of test/diff/divergent.sql
+# differently, as test/diff/divergent.out has it.
 #   test/diff.sh RAYFORCE RAYFORCE_PG
 # Needs initdb, postgres and psql; PG_BIN names their directory when they
 # are not on PATH.
@@ -68,4 +69,23 @@ while IFS= read -r sql; do
 done <"$dir/queries.sql"
 
 [ $failed -eq 0 ] || { echo "diff: $failed of $n differ" >&2; exit 1; }
-echo "diff: ok ($n statements)"
+
+# Where rayforce-pg is known to answer otherwise: what it answers is kept,
+# and an answer PostgreSQL has come to share belongs with the rest.
+m=0
+: >"$tmp/divergent"
+while IFS= read -r sql; do
+  case $sql in '' | '#'*) continue ;; esac
+  m=$((m + 1))
+  psql "$pg" -X -At -P null=NULL -c "$sql" >"$tmp/want" 2>&1 || true
+  psql "$rpg" -X -At -P null=NULL -c "$sql" >"$tmp/got" 2>&1 || true
+  if cmp -s "$tmp/want" "$tmp/got"; then
+    failed=$((failed + 1))
+    echo "diff: no longer differs: $sql"
+  fi
+  { echo "-- $sql"; cat "$tmp/got"; } >>"$tmp/divergent"
+done <"$dir/divergent.sql"
+diff -u "$dir/divergent.out" "$tmp/divergent" || failed=$((failed + 1))
+
+[ $failed -eq 0 ] || { echo "diff: the known differences are not as kept" >&2; exit 1; }
+echo "diff: ok ($n statements the same, $m known to differ)"
