@@ -29,7 +29,7 @@ SELECT k, 1 / i4, f8 / 0 FROM edge WHERE k = 3
 # A number with a decimal point is float8, not numeric.
 SELECT 0.1 + 0.2, 1.10, 10 / 4.0
 SELECT avg(i2) FROM edge WHERE k < 6
-# A time is kept to the millisecond, a timestamp between 1708 and 2262.
+# A time is kept to the millisecond, a timestamp between 1708 and 2292.
 INSERT INTO edge (k, t) VALUES (20, '00:00:00.000001')
 INSERT INTO edge (k, ts) VALUES (20, '1600-01-01 00:00:00')
 INSERT INTO edge (k, ts) VALUES (20, '9999-12-31 00:00:00')

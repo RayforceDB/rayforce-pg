@@ -30,6 +30,9 @@ that sends SQL. Its main limits:
 [Connecting](#connecting) has the setting each tested client needs;
 [What does not work yet](#what-does-not-work-yet) has the rest.
 
+The [documentation](docs/README.md) explains each of these at length, with
+examples; the [changelog](CHANGELOG.md) tells what each version changed.
+
 ## Run
 
 Needs a C17 compiler, `make`, `git` and OpenSSL. Linux and macOS.
@@ -261,7 +264,7 @@ mistake; `test/diff/divergent.sql` has a statement for each:
   whole by a cast, or by the column it is inserted into, one half goes to
   the even neighbour: 2.5 is 2, where PostgreSQL's `numeric` gives 3.
 - `time` is kept to the millisecond, `timestamp` between the years 1708 and
-  2262, `date` from the year 1; a constant outside these is refused.
+  2292, `date` from the year 1; a constant outside these is refused.
 - `NaN` and `Infinity` are refused.
 - `upper()` and `lower()` change the letters of ASCII alone.
 
