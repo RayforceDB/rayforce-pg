@@ -918,12 +918,17 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
                l->items[i]->a_const->val_case == l->items[0]->a_const->val_case;
     if ((x = capture(t, e->lexpr, 0)) == NULL)
       return;
+    /* A vector of uuids is cast as a whole from its strings. */
+    bool guids = vector && lt == RAY_GUID && is_string_const(l->items[0]);
     emit(t, negated ? "(not " : "");
     emit(t, vector ? "(in " : "(or");
     if (vector)
-      EMIT(t, x, " [");
+      EMIT(t, x, guids ? " (as 'GUID [" : " [");
     for (size_t i = 0; i < l->n_items && !t->failed; i++) {
-      if (vector) {
+      if (guids) {
+        emit(t, i ? " " : "");
+        emit_string(t, l->items[i]->a_const->sval->sval);
+      } else if (vector) {
         emit(t, i ? " " : "");
         tr_expr(t, l->items[i], lt);
       } else {
@@ -932,7 +937,7 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
         emit(t, ")");
       }
     }
-    emit(t, vector ? "])" : ")");
+    emit(t, guids ? "]))" : vector ? "])" : ")");
     emit(t, negated ? ")" : "");
     break;
   }
