@@ -269,7 +269,24 @@ static void put_ray_error(client_t *c, ray_t *err) {
   const char *text = ray_err_msg(err);
   snprintf(msg, sizeof msg, "%s%s%s", ray_err_code(err), text ? ": " : "",
            text ? text : "");
-  rpg_put_error(&c->out, "ERROR", rpg_error_sqlstate(ray_err_code(err)), msg);
+  /* An error of input and output may be the connection to rayforce gone:
+   * then no statement of this client can be answered again, and it is let
+   * go, to connect anew. */
+  bool gone = false;
+  if (strcmp(ray_err_code(err), "io") == 0 && c->ipc >= 0) {
+    ray_t *q = ray_str("0", 1);
+    ray_t *r = ray_ipc_send(c->ipc, q);
+    gone = RAY_IS_ERR(r);
+    ray_release(q);
+    if (gone)
+      ray_error_free(r);
+    else
+      ray_release(r);
+  }
+  if (gone)
+    fatal(c, "08006", msg);
+  else
+    rpg_put_error(&c->out, "ERROR", rpg_error_sqlstate(ray_err_code(err)), msg);
   ray_error_free(err);
 }
 
@@ -515,7 +532,8 @@ static void on_query(client_t *c, const char *sql) {
   }
   rpg_sql_parsed_free(parsed);
   schema_free(&schema);
-  rpg_put_ready(&c->out, 'I');
+  if (!c->closing) /* after FATAL nothing follows */
+    rpg_put_ready(&c->out, 'I');
 }
 
 /* ---- Extended protocol ---- */
@@ -855,7 +873,8 @@ static void on_close(client_t *c, const rpg_msg_t *m) {
 static void on_sync(client_t *c) {
   c->skip = false;
   drop_portals(c);
-  rpg_put_ready(&c->out, 'I');
+  if (!c->closing)
+    rpg_put_ready(&c->out, 'I');
 }
 
 static void on_msg(client_t *c, const rpg_msg_t *m) {
