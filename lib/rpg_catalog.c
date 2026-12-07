@@ -51,6 +51,7 @@ enum {
                   sizeof((const rpg_column_t[]){__VA_ARGS__}) / sizeof(rpg_column_t)
 
 #define EMPTY(name, ...) {name, COLS(__VA_ARGS__), "pg_catalog", true}
+#define EMPTY_IS(name, ...) {name, COLS(__VA_ARGS__), "information_schema", true}
 
 /* In the order of the enum below. */
 const rpg_table_t rpg_catalog_tables[] = {
@@ -92,12 +93,18 @@ const rpg_table_t rpg_catalog_tables[] = {
     {"columns",
      COLS({"table_catalog", S}, {"table_schema", S}, {"table_name", S},
           {"column_name", S}, {"ordinal_position", I}, {"is_nullable", S},
-          {"data_type", S}, {"udt_name", S}),
+          {"data_type", S}, {"udt_name", S}, {"udt_schema", S}, {"column_default", S},
+          {"is_identity", S}, {"is_generated", S}),
      "information_schema", false},
     {"schemata", COLS({"catalog_name", S}, {"schema_name", S}, {"schema_owner", S}),
      "information_schema", false},
     {"pg_settings", COLS({"name", S}, {"setting", S}), "pg_catalog", false},
     /* What rayforce has none of. */
+    EMPTY_IS("key_column_usage", {"constraint_schema", S}, {"constraint_name", S},
+             {"table_schema", S}, {"table_name", S}, {"column_name", S},
+             {"ordinal_position", I}),
+    EMPTY_IS("table_constraints", {"constraint_schema", S}, {"constraint_name", S},
+             {"table_schema", S}, {"table_name", S}, {"constraint_type", S}),
     EMPTY("pg_attrdef", {"oid", I}, {"adrelid", I}, {"adnum", I}, {"adbin", S}),
     EMPTY("pg_collation", {"oid", I}, {"collname", S}, {"collnamespace", I}),
     EMPTY("pg_constraint", {"oid", I}, {"conname", S}, {"connamespace", I},
@@ -105,19 +112,26 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"conindid", I}),
     EMPTY("pg_description", {"objoid", I}, {"classoid", I}, {"objsubid", I},
           {"description", S}),
+    EMPTY("pg_enum", {"oid", I}, {"enumtypid", I}, {"enumlabel", S}),
     EMPTY("pg_extension", {"oid", I}, {"extname", S}, {"extversion", S}),
     EMPTY("pg_index", {"indexrelid", I}, {"indrelid", I}, {"indisprimary", B},
           {"indisunique", B}),
     EMPTY("pg_inherits", {"inhrelid", I}, {"inhparent", I}, {"inhseqno", I},
           {"inhdetachpending", B}),
+    EMPTY("pg_matviews", {"schemaname", S}, {"matviewname", S}, {"matviewowner", S},
+          {"definition", S}),
     EMPTY("pg_policy", {"oid", I}, {"polname", S}, {"polrelid", I}, {"polcmd", S},
           {"polpermissive", B}),
     EMPTY("pg_publication", {"oid", I}, {"pubname", S}, {"puballtables", B}),
     EMPTY("pg_publication_namespace", {"oid", I}, {"pnpubid", I}, {"pnnspid", I}),
     EMPTY("pg_publication_rel", {"oid", I}, {"prpubid", I}, {"prrelid", I}),
+    EMPTY("pg_stat_user_tables", {"relid", I}, {"schemaname", S}, {"relname", S},
+          {"n_live_tup", I}),
     EMPTY("pg_statistic_ext", {"oid", I}, {"stxrelid", I}, {"stxname", S},
           {"stxnamespace", I}, {"stxstattarget", I}),
     EMPTY("pg_trigger", {"oid", I}, {"tgrelid", I}, {"tgname", S}),
+    EMPTY("pg_views", {"schemaname", S}, {"viewname", S}, {"viewowner", S},
+          {"definition", S}),
 };
 enum {
   PG_NAMESPACE, PG_CLASS, PG_ATTRIBUTE, PG_TYPE, PG_AM, PG_DATABASE, PG_ROLES,
@@ -209,7 +223,7 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
       row(b, PG_ATTRIBUTE, oid, t->cols[c].name, (int)types[ty].oid,
           (int)rpg_type_len(types[ty].oid), c + 1, -1, false, false, "", "", false, 0);
       row(b, IS_COLUMNS, DATABASE_NAME, "public", t->name, t->cols[c].name, c + 1,
-          "YES", types[ty].sql, types[ty].name);
+          "YES", types[ty].sql, types[ty].name, "pg_catalog", "", "NO", "NEVER");
     }
     oid++;
   }

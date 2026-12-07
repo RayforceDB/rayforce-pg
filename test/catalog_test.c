@@ -156,6 +156,9 @@ int main(void) {
   expect("SELECT relname FROM pg_class WHERE relname ~ '$' ORDER BY 1",
          "Trades\nnotes\n");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^$'", "");
+  expect("SELECT udt_schema, column_default IS NULL, is_identity, is_generated "
+         "FROM information_schema.columns LIMIT 1",
+         "pg_catalog|t|NO|NEVER\n");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^(a|b)$'",
          "ERROR 0A000 the regular expression");
 
