@@ -116,6 +116,15 @@ SELECT k FROM ids WHERE u NOT IN ('ffffffff-ffff-ffff-ffff-ffffffffffff') AND NO
 SELECT u, count(*) FROM ids GROUP BY u ORDER BY u
 SELECT k FROM ids ORDER BY u DESC
 SELECT b, count(*) FROM ids GROUP BY b ORDER BY b
+INSERT INTO ids VALUES (4, NULL, true), (5, NULL, false)
+SELECT k, u FROM ids WHERE k > 2 ORDER BY k
+SELECT k FROM ids WHERE u IS NULL ORDER BY k
+SELECT k FROM ids WHERE u IS NOT NULL AND b ORDER BY k
+SELECT e.k FROM edge e LEFT JOIN ids i ON i.k = e.k WHERE i.u IS NULL AND e.k < 8 ORDER BY e.k
+UPDATE ids SET u = NULL WHERE k = 3
+UPDATE ids SET u = 'e49a3eb4-5a61-488a-a195-b430d0cce14d' WHERE k = 3
+DELETE FROM ids WHERE u IS NULL
+SELECT count(*) FROM ids
 # A table of twenty thousand rows.
 SELECT count(*), sum(id), min(id), max(id), sum(v), min(v), max(v), count(DISTINCT sym), count(DISTINCT grp) FROM big
 SELECT grp, count(*), sum(id), max(v) FROM big GROUP BY grp ORDER BY grp

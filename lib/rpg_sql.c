@@ -815,6 +815,9 @@ static void tr_param(tr_t *t, const PgQuery__ParamRef *p, int8_t type) {
 }
 
 /* A NULL of a known type; rayforce has no untyped one to put in a column. */
+/* rayforce's NULL of a uuid is the uuid of all zeros. */
+#define NIL_UUID "\"00000000-0000-0000-0000-000000000000\""
+
 static void tr_null(tr_t *t, int8_t type) {
   const char *null = type == RAY_I64         ? "0Nl"
                      : type == RAY_I32       ? "0Ni"
@@ -823,6 +826,7 @@ static void tr_null(tr_t *t, int8_t type) {
                      : type == RAY_TIME      ? "0Nt"
                      : type == RAY_TIMESTAMP ? "0Np"
                      : type == RAY_TIMESPAN  ? "0Nn"
+                     : type == RAY_GUID      ? "(as 'GUID " NIL_UUID ")"
                      : is_text(type) || type == 0 ? "\"\"" /* as PostgreSQL: text */
                                                   : NULL;
   if (null != NULL)
@@ -2745,7 +2749,8 @@ static void tr_drop(tr_t *t, const PgQuery__DropStmt *d, rpg_sql_t *stmt) {
 }
 
 /* Refuse a constant its column cannot keep, which rayforce would cut to
- * fit. The least value of an integer type is rayforce's NULL of it. */
+ * fit. The least value of an integer type is rayforce's NULL of it, as the
+ * uuid of all zeros is of a uuid. */
 static void check_range(tr_t *t, const rpg_column_t *col, const PgQuery__Node *v) {
   char num[16];
   const char *s = NULL;
@@ -2770,7 +2775,10 @@ static void check_range(tr_t *t, const rpg_column_t *col, const PgQuery__Node *v
   const char *name = NULL;
   char *end;
   errno = 0;
-  if (is_float(col->type)) {
+  if (col->type == RAY_GUID) {
+    if (strlen(s) >= 32 && s[strspn(s, "0-{}")] == '\0')
+      name = "uuid";
+  } else if (is_float(col->type)) {
     double d = strtod(s, &end);
     if (*s != '\0' && *end == '\0' &&
         /* 0x1.ffffffp+127: half way from the greatest float to the next, were there one */
@@ -2797,13 +2805,15 @@ static const char *string_value(const PgQuery__Node *n) {
 
 /* A column of nulls, n long, for the columns an INSERT does not name. */
 static void emit_nulls(tr_t *t, const rpg_column_t *col, size_t n) {
-  if (col->type == RAY_BOOL || col->type == RAY_U8 || col->type == RAY_GUID) {
+  if (col->type == RAY_BOOL || col->type == RAY_U8) {
     fail(t, RPG_UNSUPPORTED, "column \"%s\" cannot hold a NULL", col->name);
     return;
   }
   EMIT(t, " (as ", type_symbol(col->type), " [");
-  for (size_t i = 0; i < n; i++)
-    emit(t, is_text(col->type) ? (i ? " \"\"" : "\"\"") : (i ? " 0Nl" : "0Nl"));
+  for (size_t i = 0; i < n; i++) {
+    emit(t, i ? " " : "");
+    emit(t, col->type == RAY_GUID ? NIL_UUID : is_text(col->type) ? "\"\"" : "0Nl");
+  }
   emit(t, "])");
 }
 
@@ -2889,12 +2899,12 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
       const char *text;
       bool null = v->node_case == PG_QUERY__NODE__NODE_A_CONST && v->a_const->isnull;
       emit(t, r ? " " : "");
-      if (null && !is_text(col->type) &&
-          (col->type == RAY_BOOL || col->type == RAY_U8 || col->type == RAY_GUID))
+      if (null && (col->type == RAY_BOOL || col->type == RAY_U8))
         fail(t, RPG_UNSUPPORTED, "column \"%s\" cannot hold a NULL", col->name);
       else if (null)
         /* a vector literal takes a null of its elements' own kind */
         emit(t, is_text(col->type)           ? "\"\""
+                : col->type == RAY_GUID      ? NIL_UUID
                 : is_float(col->type)        ? "0Nf"
                 : col->type == RAY_DATE      ? "0Nd"
                 : col->type == RAY_TIME      ? "0Nt"

@@ -428,6 +428,20 @@ int main(void) {
   bad("INSERT INTO dup VALUES (9223372036854775808, 1)", "22003", "bigint");
   bad("INSERT INTO dup VALUES (-9223372036854775808, 1)", "22003", "bigint");
   bad("INSERT INTO trades (px, ok) VALUES (1e999, true)", "22003", "double precision");
+  /* A uuid's NULL is the uuid of all zeros: NULL is stored as it, and it is
+   * refused as a constant, however written. */
+  does("INSERT INTO narrow (h, u) VALUES (1, NULL)", 
+       "(do (insert 'narrow (list (as 'I16 [1]) (as 'I32 [0Nl]) (as 'F32 [0Nl]) (as 'GUID "
+       "[\"00000000-0000-0000-0000-000000000000\"]))) 0)", "INSERT 0 1");
+  does("INSERT INTO narrow (h) VALUES (1)", 
+       "(do (insert 'narrow (list (as 'I16 [1]) (as 'I32 [0Nl]) (as 'F32 [0Nl]) (as 'GUID "
+       "[\"00000000-0000-0000-0000-000000000000\"]))) 0)", "INSERT 0 1");
+  does("UPDATE narrow SET u = NULL WHERE h = 1", 
+       "((fn [n] (do (update {u: (as 'GUID \"00000000-0000-0000-0000-000000000000\") from: "
+       "'narrow where: (== h 1)}) n)) (count (select {from: narrow where: (== h 1)})))", "UPDATE");
+  bad("INSERT INTO narrow (u) VALUES ('00000000-0000-0000-0000-000000000000')", "22003",
+      "out of range for type uuid");
+  bad("UPDATE narrow SET u = '{00000000000000000000000000000000}'", "22003", "uuid");
   bad("UPDATE narrow SET h = 40000", "22003", "smallint");
   bad("UPDATE narrow SET i = -2147483648 WHERE h = 1", "22003", "integer");
   bad("INSERT INTO trades (tm, ok) VALUES ('09:30:00.0001', true)", "0A000",
