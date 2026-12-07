@@ -56,6 +56,7 @@ make e2e    # psql, and clients written by hand, against the service; needs psql
 make diff    # the same statements against PostgreSQL; needs initdb, postgres, psql
 make drivers # psycopg, pgjdbc and pgx against the service; needs python3, java and go
 make fuzz    # the message reader and the translator under libFuzzer; needs a clang that has it
+make coverage # all of the above but fuzz, counting the lines they run; needs clang and llvm
 ```
 
 Fetches and builds the pinned dependencies into `deps/`: rayforce `v3.5.0` and

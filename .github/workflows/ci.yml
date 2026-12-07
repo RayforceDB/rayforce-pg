@@ -67,3 +67,25 @@ jobs:
 
       - name: Fuzz the message reader and the translator
         run: make fuzz FUZZ_SECONDS=120
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang llvm postgresql libssl-dev pkg-config
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Dependencies
+        run: make deps deps/rayforce/rayforce CC=clang
+
+      - name: Coverage of the tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "psycopg[binary]"
+          make coverage PG_BIN=$(pg_config --bindir) PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg jdbc pgx"

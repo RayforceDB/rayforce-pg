@@ -6,6 +6,7 @@
 #   make e2e     run psql, and clients written by hand, against the service and a rayforce server
 #   make diff    compare answers with a real PostgreSQL (PG_BIN=its bin directory)
 #   make drivers run real drivers against the service (PYTHON=the python to use)
+#   make coverage run every test and tell how much of the code they ran (COVERAGE_MIN=percent of lines)
 #   make fuzz    fuzz the message reader and the translator (FUZZ_CC=a clang with libFuzzer)
 #   make clean   remove build output (keeps deps/)
 #   make distclean
@@ -125,10 +126,20 @@ build/sql_fuzz: test/fuzz/sql_fuzz.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_L
 fuzz: build/wire_fuzz build/sql_fuzz
 	./test/fuzz.sh $(FUZZ_SECONDS)
 
+# Every test, built to count the lines it runs. The build is its own: what
+# was in build/ is removed first, and what is left there counts lines.
+COVERAGE_MIN ?= 90
+
+coverage:
+	rm -rf build && mkdir -p build/cov
+	LLVM_PROFILE_FILE=$(CURDIR)/build/cov/%p-%m.profraw $(MAKE) test e2e diff drivers \
+		CC=clang CFLAGS="-O0 -g -fprofile-instr-generate -fcoverage-mapping"
+	./test/coverage.sh $(COVERAGE_MIN)
+
 clean:
 	rm -rf build
 
 distclean: clean
 	rm -rf deps
 
-.PHONY: deps rayforce-pg test e2e diff drivers fuzz clean distclean
+.PHONY: deps rayforce-pg test e2e diff drivers fuzz coverage clean distclean
