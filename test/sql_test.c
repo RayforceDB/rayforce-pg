@@ -425,6 +425,9 @@ int main(void) {
   bad("INSERT INTO trades (px, ok) VALUES (1e999, true)", "22003", "double precision");
   bad("UPDATE narrow SET h = 40000", "22003", "smallint");
   bad("UPDATE narrow SET i = -2147483648 WHERE h = 1", "22003", "integer");
+  bad("INSERT INTO trades (tm, ok) VALUES ('09:30:00.0001', true)", "0A000",
+      "a time more precise than a millisecond");
+  bad("SELECT sym FROM trades WHERE tm = '09:30:00.123456'", "0A000", "millisecond");
   bad("UPDATE trades SET nope = 1", "42703", "\"nope\"");
   bad("UPDATE trades SET day = qty", "0A000", "this conversion");
   bad("UPDATE trades SET qty = 1 FROM dup", "0A000", "UPDATE ... FROM");
