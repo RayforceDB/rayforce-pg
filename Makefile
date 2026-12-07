@@ -3,7 +3,7 @@
 #   make deps    fetch and build the pinned dependencies
 #   make rayforce-pg   build the service into build/
 #   make test    build and run the unit tests
-#   make e2e     run psql against the service and a rayforce server
+#   make e2e     run psql, and clients written by hand, against the service and a rayforce server
 #   make diff    compare answers with a real PostgreSQL (PG_BIN=its bin directory)
 #   make drivers run real drivers against the service (PYTHON=the python to use)
 #   make clean   remove build output (keeps deps/)
@@ -93,6 +93,7 @@ $(CORE)/rayforce: $(CORE_LIB)
 
 e2e: build/rayforce-pg $(CORE)/rayforce
 	./test/e2e.sh $(CORE)/rayforce build/rayforce-pg
+	python3 test/service_test.py $(CORE)/rayforce build/rayforce-pg
 
 diff: build/rayforce-pg $(CORE)/rayforce
 	./test/diff.sh $(CORE)/rayforce build/rayforce-pg
