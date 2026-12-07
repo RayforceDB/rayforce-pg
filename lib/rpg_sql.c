@@ -1366,6 +1366,7 @@ static char *expr_text(tr_t *t, const PgQuery__Node *n, bool outer) {
   tr_expr(&probe, n, 0);
   rpg_put_bytes(&probe.out, "", 1);
   free(scratch.error);
+  free(scratch.ptypes); /* a parameter in it was noted there */
   if (probe.failed || probe.out.oom) {
     rpg_buf_free(&probe.out);
     return NULL;
@@ -1386,6 +1387,7 @@ static char *side_text(tr_t *t, const PgQuery__Node *n, int lo, int hi) {
   tr_expr(&probe, n, RAY_BOOL);
   rpg_put_bytes(&probe.out, "", 1);
   free(scratch.error);
+  free(scratch.ptypes); /* a parameter in it was noted there */
   if (probe.failed || probe.out.oom) {
     rpg_buf_free(&probe.out);
     return NULL;
