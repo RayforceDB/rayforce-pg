@@ -440,7 +440,12 @@ int main(void) {
   ok("SELECT current_catalog, current_schema",
      "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"public\"})",
      "current_catalog,current_schema");
-  bad("SELECT current_user", "0A000", "SQLValueFunction");
+  /* One role owns everything, and whoever has connected is it. */
+  ok("SELECT current_user, session_user, user, current_role",
+     "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"rayforce\" "
+     "_c2: \"rayforce\" _c3: \"rayforce\"})",
+     "current_user,session_user,user,current_role");
+  bad("SELECT current_time", "0A000", "SQLValueFunction");
   /* UNION ALL: the rows of both, sorted and cut as one. */
   ok("SELECT sym, qty FROM trades WHERE ok UNION ALL SELECT sym, qty FROM trades "
      "ORDER BY qty DESC, 1 LIMIT 3",

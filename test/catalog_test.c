@@ -186,6 +186,19 @@ int main(void) {
   expect("SELECT count(*) FROM pg_type t WHERE t.typrelid = 0 OR (SELECT c.relkind = 'c' "
          "FROM pg_class c WHERE c.oid = t.typrelid)",
          "13\n");
+  /* What DBeaver reads of a type, a table and a database. */
+  expect("SELECT typname, typcategory FROM pg_type WHERE typname IN ('bool', 'int8', "
+         "'interval', 'text', 'timestamp', 'uuid') ORDER BY 1",
+         "bool|B\nint8|N\ninterval|T\ntext|S\ntimestamp|D\nuuid|U\n");
+  expect("SELECT c.relname, pg_get_expr(c.relpartbound, c.oid), pg_get_partkeydef(c.oid), "
+         "pg_total_relation_size(c.oid), pg_relation_size(c.oid) FROM pg_class c "
+         "ORDER BY 1 LIMIT 1",
+         "Trades||||\n");
+  expect("SELECT pg_database_size(db.oid) FROM pg_database db", "\n");
+  expect("SELECT count(*) FROM pg_depend", "0\n");
+  expect("SELECT count(*) FROM pg_shdescription", "0\n");
+  expect("SELECT count(*) FROM pg_tablespace", "0\n");
+  expect("SELECT count(*) FROM pg_default_acl", "0\n");
   expect("SELECT typname, typinput = 'pg_catalog.array_in'::regproc, typinput FROM pg_type "
          "WHERE typname IN ('int8', 'date') ORDER BY 1",
          "date|f|date_in\nint8|f|int8in\n");

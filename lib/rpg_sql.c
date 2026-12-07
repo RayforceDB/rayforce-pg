@@ -403,7 +403,13 @@ static const struct {
     {"pg_table_is_visible", 1, RAY_BOOL, "true"},
     {"pg_get_userbyid", 1, RAY_STR, "\"rayforce\""},
     {"pg_encoding_to_char", 1, RAY_STR, "\"UTF8\""},
-    {"pg_size_pretty", 1, RAY_STR, "\"\""}, /* no size is known: NULL */
+    {"current_user", 0, RAY_STR, "\"rayforce\""}, /* the one role */
+    /* no size is known: NULL */
+    {"pg_size_pretty", 1, RAY_STR, "\"\""},
+    {"pg_relation_size", 1, RAY_I64, "0Nl"},
+    {"pg_total_relation_size", 1, RAY_I64, "0Nl"},
+    {"pg_database_size", 1, RAY_I64, "0Nl"},
+    {"pg_get_partkeydef", 1, RAY_STR, "\"\""}, /* nothing is partitioned */
     {"shobj_description", 2, RAY_STR, "\"\""},
     /* Nothing has a comment: NULL. */
     {"obj_description", 1, RAY_STR, "\"\""},
@@ -569,6 +575,11 @@ static const char *value_function(const PgQuery__Node *n) {
     return "current_database";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_SCHEMA:
     return "current_schema";
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_USER:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_ROLE:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_SESSION_USER:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_USER:
+    return "current_user";
   default:
     return NULL;
   }
@@ -1955,9 +1966,18 @@ static const char *out_name(tr_t *t, const PgQuery__Node *n) {
   case PG_QUERY__NODE__NODE_FUNC_CALL:
     return func_name(n->func_call);
   case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
-    return n->sqlvalue_function->op == PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_CATALOG
-               ? "current_catalog"
-               : value_function(n) != NULL ? value_function(n) : "?column?";
+    switch (n->sqlvalue_function->op) {
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_CATALOG:
+      return "current_catalog";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_ROLE:
+      return "current_role";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_SESSION_USER:
+      return "session_user";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_USER:
+      return "user";
+    default:
+      return value_function(n) != NULL ? value_function(n) : "?column?";
+    }
   case PG_QUERY__NODE__NODE_TYPE_CAST: {
     const PgQuery__TypeName *tn = n->type_cast->type_name;
     name = out_name(t, n->type_cast->arg);

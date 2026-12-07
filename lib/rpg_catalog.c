@@ -62,7 +62,8 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"reltoastrelid", I}, {"relhasindex", B}, {"relpersistence", S},
           {"relkind", S}, {"relnatts", I}, {"relchecks", I}, {"relhasrules", B},
           {"relhastriggers", B}, {"relrowsecurity", B}, {"relforcerowsecurity", B},
-          {"relispartition", B}, {"relreplident", S}, {"reloptions", A}),
+          {"relispartition", B}, {"relreplident", S}, {"relpartbound", S},
+          {"reloptions", A}),
      "pg_catalog", false},
     {"pg_attribute",
      COLS({"attrelid", I}, {"attname", S}, {"atttypid", I}, {"attlen", I},
@@ -75,7 +76,7 @@ const rpg_table_t rpg_catalog_tables[] = {
      COLS({"oid", I}, {"typname", S}, {"typnamespace", I}, {"typowner", I},
           {"typlen", I}, {"typtype", S}, {"typrelid", I}, {"typelem", I},
           {"typbasetype", I}, {"typtypmod", I}, {"typnotnull", B},
-          {"typcollation", I}, {"typinput", S}),
+          {"typcollation", I}, {"typinput", S}, {"typcategory", S}),
      "pg_catalog", false},
     {"pg_am", COLS({"oid", I}, {"amname", S}), "pg_catalog", false},
     {"pg_database",
@@ -115,6 +116,10 @@ const rpg_table_t rpg_catalog_tables[] = {
     EMPTY("pg_constraint", {"oid", I}, {"conname", S}, {"connamespace", I},
           {"contype", S}, {"conrelid", I}, {"confrelid", I}, {"conparentid", I},
           {"conindid", I}),
+    EMPTY("pg_default_acl", {"oid", I}, {"defaclrole", I}, {"defaclnamespace", I},
+          {"defaclobjtype", S}),
+    EMPTY("pg_depend", {"classid", I}, {"objid", I}, {"objsubid", I},
+          {"refclassid", I}, {"refobjid", I}, {"refobjsubid", I}, {"deptype", S}),
     EMPTY("pg_description", {"objoid", I}, {"classoid", I}, {"objsubid", I},
           {"description", S}),
     EMPTY("pg_enum", {"oid", I}, {"enumtypid", I}, {"enumlabel", S}),
@@ -132,10 +137,12 @@ const rpg_table_t rpg_catalog_tables[] = {
     EMPTY("pg_publication", {"oid", I}, {"pubname", S}, {"puballtables", B}),
     EMPTY("pg_publication_namespace", {"oid", I}, {"pnpubid", I}, {"pnnspid", I}),
     EMPTY("pg_publication_rel", {"oid", I}, {"prpubid", I}, {"prrelid", I}),
+    EMPTY("pg_shdescription", {"objoid", I}, {"classoid", I}, {"description", S}),
     EMPTY("pg_stat_user_tables", {"relid", I}, {"schemaname", S}, {"relname", S},
           {"n_live_tup", I}),
     EMPTY("pg_statistic_ext", {"oid", I}, {"stxrelid", I}, {"stxname", S},
           {"stxnamespace", I}, {"stxstattarget", I}),
+    EMPTY("pg_tablespace", {"oid", I}, {"spcname", S}, {"spcowner", I}),
     EMPTY("pg_trigger", {"oid", I}, {"tgrelid", I}, {"tgname", S}),
     EMPTY("pg_views", {"schemaname", S}, {"viewname", S}, {"viewowner", S},
           {"definition", S}),
@@ -194,6 +201,18 @@ static void row(build_t *b, int table, ...) {
   va_end(ap);
 }
 
+/* pg_type.typcategory of a type, by its name. */
+static const char *category(const char *name) {
+  static const struct {
+    const char *prefix, *category;
+  } of[] = {{"bool", "B"}, {"interval", "T"}, {"int", "N"},     {"float", "N"},
+            {"text", "S"}, {"date", "D"},     {"time", "D"},    {"unknown", "X"}};
+  for (size_t i = 0; i < sizeof of / sizeof *of; i++)
+    if (strncmp(name, of[i].prefix, strlen(of[i].prefix)) == 0)
+      return of[i].category;
+  return "U";
+}
+
 void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
   build_t *b = calloc(1, sizeof *b);
   if (b == NULL) {
@@ -221,7 +240,7 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
     snprintf(input, sizeof input, "%s%sin", n, under ? "_" : "");
     row(b, PG_TYPE, (int)types[i].oid, n, NS_CATALOG, ROLE,
         (int)rpg_type_len(types[i].oid), types[i].oid == RPG_OID_UNKNOWN ? "p" : "b",
-        0, 0, 0, -1, false, 0, input);
+        0, 0, 0, -1, false, 0, input, category(n));
   }
 
   for (int i = 0, oid = FIRST_TABLE; i < schema->ntables; i++) {
@@ -229,7 +248,7 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
     if (t->schema != NULL)
       continue;
     row(b, PG_CLASS, oid, t->name, NS_PUBLIC, 0, 0, ROLE, AM_HEAP, 0, 0, false, "p",
-        "r", t->ncols, 0, false, false, false, false, false, "d");
+        "r", t->ncols, 0, false, false, false, false, false, "d", "");
     row(b, PG_TABLES, "public", t->name, ROLE_NAME);
     row(b, IS_TABLES, DATABASE_NAME, "public", t->name, "BASE TABLE");
     for (int c = 0; c < t->ncols; c++) {
