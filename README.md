@@ -68,25 +68,40 @@ Each of these is run by a test.
   `LIMIT` and `OFFSET`; `count`, `sum`, `avg`, `min`, `max` and
   `count(DISTINCT x)`.
 - `JOIN`, `LEFT`, `RIGHT` and `FULL JOIN` on an equality of columns, and two
-  tables in `FROM` joined by `WHERE`; a subquery in `FROM`; `WITH`.
+  tables in `FROM` joined by `WHERE`; a subquery in `FROM`; `WITH`;
+  `UNION ALL` of columns of the same types.
 - Comparison and arithmetic, `%`, `||`, `AND`, `OR`, `NOT`, `LIKE`, `ILIKE`,
   `IN (...)`, `BETWEEN`, `IS NULL`, `IS TRUE`, `CASE`, `CAST`, `coalesce`,
-  `nullif`; `~` with a pattern of literal text, `.` and `.*`.
+  `nullif`; `~` with a pattern of literal text, `.` and `.*`, or several
+  such apart by `|`.
 - `upper`, `lower`, `trim`, `substr`, `replace`, `octet_length`, `abs`,
-  `floor`, `ceil`, `round`, `sqrt`.
+  `floor`, `ceil`, `round`, `sqrt`; `format()` with `%s`.
 - `CREATE TABLE` of columns and their types, `DROP TABLE`, `INSERT ...
-  VALUES` of constants and parameters, `UPDATE`, `DELETE`.
-- `SHOW`, `current_setting()`, `DEALLOCATE`.
+  VALUES` of constants and parameters, `UPDATE`, `DELETE`; `RETURNING` on
+  each of the three.
+- `SHOW`, `current_setting()`, `DEALLOCATE`; a `SET` that changes nothing:
+  of `application_name`, of a setting to the value it has, of an isolation
+  level.
 - The catalog: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_type`,
   `pg_am`, `pg_database`, `pg_tables`, `pg_settings`, and
   `tables`, `columns` and `schemata` of `information_schema`. A dozen more
   of `pg_catalog` are there and always empty, for what rayforce has none
   of: constraints, indexes, triggers and the like.
-- `psql`: `\dt`, `\dn` and `\d table`, and what `psql` 15 to 19 each send
-  for these and for `\l`, kept in `test/psql/`.
-- Drivers, in CI: psycopg 3 (with `autocommit=True`), pgjdbc and pgx. Of
-  pgjdbc's metadata: `getTables`, `getSchemas`, `getCatalogs`,
-  `getTableTypes`, and the lists of keys and indexes, which are empty.
+- `psql`: `\dt`, `\dn`, `\d table`, `\du`, `\df` and the `+` of the first
+  three, and what `psql` 15 to 19 each send for these and for `\l`, kept in
+  `test/psql/`.
+- Drivers, in CI: psycopg 3 (with `autocommit=True`), pgjdbc, pgx,
+  node-postgres and Npgsql (with `Server Compatibility Mode=NoTypeLoading`).
+  Of pgjdbc's metadata: `getTables`, `getColumns`, `getSchemas`,
+  `getCatalogs`, `getTableTypes`, `getTypeInfo`, and the lists of keys and
+  indexes, which are empty.
+- ORMs, in CI, each in autocommit and over tables made by plain DDL:
+  SQLAlchemy, Django and Prisma. What one of them does in a transaction of
+  its own (`bulk_create`, `createMany`, `updateMany`, `atomic()`) is
+  refused.
+- Metabase connects, lists the tables and runs SQL; it reads the columns of
+  a table inside `BEGIN READ ONLY`, so its query builder has none to offer.
+  What it sends is kept in `test/clients/`.
 
 Types:
 
@@ -124,23 +139,23 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
 - No window functions.
 - No subquery in an expression (`IN (SELECT ...)`, `EXISTS`, a scalar
   subquery), but over a table of the catalog that is always empty.
-- No `UNION`, `INTERSECT` or `EXCEPT`, no `CROSS JOIN`, `NATURAL JOIN` or
-  `JOIN ... USING`, no `WITH RECURSIVE`, `LATERAL`, `DISTINCT ON` or
-  `FOR UPDATE`. A join needs an equality between columns of its sides, and
+- No `UNION` but `UNION ALL`, no `INTERSECT` or `EXCEPT`, no `CROSS JOIN`,
+  `NATURAL JOIN` or `JOIN ... USING`, no `WITH RECURSIVE`, `LATERAL`,
+  `DISTINCT ON` or `FOR UPDATE`. A join needs an equality between columns of its sides, and
   an outer join no other condition between them. `FROM` takes two items at
   most; more are joined with `JOIN`.
-- `ORDER BY` an expression that is not in the select list, `NULLS FIRST`
-  and `NULLS LAST` where they change the order, and `OFFSET` without
-  `LIMIT` are refused.
-- No `INSERT ... SELECT`, `RETURNING`, `ON CONFLICT`, `UPDATE ... FROM` or
-  `DELETE ... USING`. `INSERT` takes constants, not expressions.
+- `ORDER BY` an expression that is not in the select list, and `NULLS
+  FIRST` and `NULLS LAST` where they change the order, are refused.
+- No `INSERT ... SELECT`, `ON CONFLICT`, `UPDATE ... FROM` or
+  `DELETE ... USING`. `INSERT` takes constants, not expressions, and
+  returns columns, not expressions; an `UPDATE` with `RETURNING` may not
+  set a column its `WHERE` names.
 - `CREATE TABLE` takes no constraint, default, or temporary table; nothing
   but a table is created or dropped.
-- No `COPY`, no `LISTEN` and `NOTIFY`, no `SET`.
+- No `COPY`, no `LISTEN` and `NOTIFY`, no `SET` that would change
+  something.
 - Functions other than those above are refused, `length()` among them.
   `LIKE` and `~` take a constant pattern.
-- pgjdbc's `getColumns` and `getTypeInfo` are not answered: the driver asks
-  with a window function and a subquery.
 - One process, one thread: a statement being run holds every client until
   it ends, and a CancelRequest is not acted on. At most 256 clients at once.
 - An expression nested more than 400 deep, or of more than 3000 tokens
@@ -180,7 +195,7 @@ deps` uses a local checkout of rayforce in place of the pinned one.
 | `make test` | unit tests of the library | |
 | `make e2e` | `psql`, and clients written by hand, against the service | `psql`, `python3`, `openssl` |
 | `make diff` | the same statements against a PostgreSQL; `PG_BIN` is its bin directory | `initdb`, `postgres`, `psql` |
-| `make drivers` | psycopg, pgjdbc and pgx against the service; `PYTHON` is the python to use | `python3` with psycopg, `java`, `curl`, `go` |
+| `make drivers` | the drivers and ORMs against the service; `PYTHON` is the python to use | `python3` with psycopg, sqlalchemy and django, `java`, `curl`, `go`, `node` and `npm`, `dotnet` |
 | `make fuzz` | the message reader and the translator under libFuzzer, `FUZZ_SECONDS` each (60) | `FUZZ_CC`, a clang that has it |
 | `make coverage` | all of the above but fuzz, counting the lines they run; fails under `COVERAGE_MIN` percent (90) | `clang`, `llvm-profdata`, `llvm-cov` |
 | `make clean` | removes `build/` | |
