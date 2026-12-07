@@ -55,7 +55,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "psycopg[binary]" sqlalchemy django
-          make drivers CC=clang CFLAGS="$CFLAGS" PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg sqlalchemy django jdbc node-pg pgx"
+          make drivers CC=clang CFLAGS="$CFLAGS" PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg sqlalchemy django jdbc node-pg prisma pgx"
 
   fuzz:
     runs-on: ubuntu-latest
@@ -88,4 +88,4 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "psycopg[binary]" sqlalchemy django
-          make coverage PG_BIN=$(pg_config --bindir) PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg sqlalchemy django jdbc node-pg pgx"
+          make coverage PG_BIN=$(pg_config --bindir) PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg sqlalchemy django jdbc node-pg prisma pgx"

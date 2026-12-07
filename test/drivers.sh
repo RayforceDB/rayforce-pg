@@ -2,7 +2,7 @@
 # Real drivers: each test/drivers/* program -> rayforce-pg -> rayforce.
 #   test/drivers.sh RAYFORCE RAYFORCE_PG
 # A driver that is not installed is skipped, unless DRIVERS names it:
-# DRIVERS="psycopg sqlalchemy django jdbc node-pg pgx" fails when one is missing. JDBC_JAR is the
+# DRIVERS="psycopg sqlalchemy django jdbc node-pg prisma pgx" fails when one is missing. JDBC_JAR is the
 # pgjdbc jar.
 set -eu
 
@@ -60,6 +60,16 @@ if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
 else
   case " ${DRIVERS:-} " in *" node-pg "*) echo "drivers: node is not installed" >&2; exit 1 ;; esac
   echo "drivers: node-pg skipped"
+fi
+
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  (cd "$dir/drivers/prisma" && npm ci --silent --no-audit --no-fund &&
+   npx prisma generate >/dev/null &&
+   DATABASE_URL="postgresql://$PGUSER@$PGHOST:$PGPORT/$PGDATABASE?sslmode=disable" node index.js)
+  echo "drivers: prisma ok"
+else
+  case " ${DRIVERS:-} " in *" prisma "*) echo "drivers: node is not installed" >&2; exit 1 ;; esac
+  echo "drivers: prisma skipped"
 fi
 
 if command -v go >/dev/null 2>&1; then
