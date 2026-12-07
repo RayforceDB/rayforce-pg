@@ -99,6 +99,13 @@ for early in (True, False):
     row = bodies[kinds.index("D")]
     assert kinds.count("T") == 1 and row == struct.pack("!HiQ", 1, 8, 2), (early, kinds, row)
 
+# SHOW is tagged without the number of its rows; a name rayforce holds is
+# refused as an object that is there already.
+kinds, bodies = answer(sock, query(b"SHOW server_version"))
+assert kinds == "TDCZ" and bodies[2] == b"SHOW\0", (kinds, bodies[2])
+kinds, bodies = answer(sock, query(b"CREATE TABLE count (a int)"))
+assert kinds == "EZ" and code(bodies[0]) == "42710" and b"domain" not in bodies[0], bodies[0]
+
 # Statements that give no rows, and the empty one.
 kinds, bodies = answer(sock, parse(b"", b"CREATE TABLE proto (g uuid, n int)"),
                        describe(b"S", b""), bind(b"", b""), describe(b"P", b""),

@@ -405,6 +405,14 @@ static void put_row_desc(client_t *c, const rpg_sql_t *stmt, const uint32_t *oid
   rpg_msg_end(&c->out, at);
 }
 
+/* The tag of a statement that gave rows: with their number, but SHOW's. */
+static void row_tag(char *tag, size_t cap, const char *of, int64_t nrows) {
+  if (strcmp(of, "SHOW") == 0)
+    snprintf(tag, cap, "%s", of);
+  else
+    snprintf(tag, cap, "%s %" PRId64, of, nrows);
+}
+
 /* Rows from..to-1 of a checked table as DataRows, each column as the type
  * in `oids` (NULL: its own). false, the client told, when a column cannot
  * be given as the type the client was told. */
@@ -450,7 +458,7 @@ static bool put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
   if (!put_rows(c, stmt, tbl, NULL, NULL, 0, 0, nrows))
     return false;
   char tag[64];
-  snprintf(tag, sizeof tag, "%s %" PRId64, stmt->tag, nrows);
+  row_tag(tag, sizeof tag, stmt->tag, nrows);
   rpg_put_command_complete(&c->out, tag);
   return true;
 }
@@ -872,7 +880,7 @@ static void on_execute(client_t *c, const rpg_msg_t *m) {
       rpg_put_portal_suspended(&c->out);
       return;
     }
-    snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag, sent); /* as PostgreSQL */
+    row_tag(tag, sizeof tag, p->stmt.tag, sent); /* as PostgreSQL */
   } else if (p->stmt.kind == RPG_COUNT && p->res != NULL) {
     snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag,
              p->res->type == -RAY_I64 ? p->res->i64 : 0);
