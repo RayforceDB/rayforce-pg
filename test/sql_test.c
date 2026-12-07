@@ -388,8 +388,9 @@ int main(void) {
      "_c1: _s3_1})",
      "Sym,total");
   does("CREATE TABLE t2 (a int, b text, c float8, d timestamp, e bool)",
-       "(do (set t2 (table [a b c d e] (list (as 'I32 []) (as 'STR []) (as 'F64 "
-       "[]) (as 'TIMESTAMP []) (as 'B8 [])))) 0)",
+       "(if (in 't2 (key (env 0))) (raise \"\\\"t2\\\" is already a name in rayforce, and "
+       "not of a table\") (do (set t2 (table [a b c d e] (list (as 'I32 []) (as 'STR []) "
+       "(as 'F64 []) (as 'TIMESTAMP []) (as 'B8 [])))) 0))",
        "CREATE TABLE");
   does("CREATE TABLE IF NOT EXISTS \"Trades\" (a int)", "0", "CREATE TABLE");
   does("DROP TABLE IF EXISTS trades, nope", "(do (del Trades) 0)", "DROP TABLE");

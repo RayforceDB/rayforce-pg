@@ -3109,6 +3109,10 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
   }
   rpg_buf_t cols = swap_out(t, saved);
 
+  /* The name may be held by what is no table, a function of rayforce's
+   * among them, and is then not to be taken from it. */
+  EMIT(t, "(if (in '", name, " (key (env 0))) (raise \"\\\"", name,
+       "\\\" is already a name in rayforce, and not of a table\") ");
   EMIT(t, "(do (set ", name, " (table [");
   for (size_t i = 0; i < c->n_table_elts && !t->failed; i++)
     EMIT(t, i ? " " : "", c->table_elts[i]->column_def->colname);
