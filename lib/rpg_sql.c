@@ -403,6 +403,19 @@ static const struct {
     {"pg_table_is_visible", 1, RAY_BOOL, "true"},
     {"pg_get_userbyid", 1, RAY_STR, "\"rayforce\""},
     {"pg_encoding_to_char", 1, RAY_STR, "\"UTF8\""},
+    /* Nothing has a comment: NULL. */
+    {"obj_description", 1, RAY_STR, "\"\""},
+    {"obj_description", 2, RAY_STR, "\"\""},
+    {"col_description", 2, RAY_STR, "\"\""},
+    /* Nothing is withheld from one who has connected. */
+    {"has_schema_privilege", 2, RAY_BOOL, "true"},
+    {"has_schema_privilege", 3, RAY_BOOL, "true"},
+    {"has_table_privilege", 2, RAY_BOOL, "true"},
+    {"has_table_privilege", 3, RAY_BOOL, "true"},
+    {"has_any_column_privilege", 2, RAY_BOOL, "true"},
+    {"has_any_column_privilege", 3, RAY_BOOL, "true"},
+    {"has_database_privilege", 2, RAY_BOOL, "true"},
+    {"has_database_privilege", 3, RAY_BOOL, "true"},
     {"pg_get_expr", 2, RAY_STR, "\"\""}, /* no expression is kept: NULL */
     {"pg_get_expr", 3, RAY_STR, "\"\""},
 };
@@ -1184,7 +1197,11 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   for (size_t i = 0; i < sizeof session / sizeof *session; i++) {
     if (strcmp(name, session[i].sql) != 0 || (int)f->n_args != session[i].nargs)
       continue;
-    for (size_t k = 0; k < f->n_args; k++) /* each must be one that reads */
+    /* each must be one that reads; but has_..._privilege() and the
+     * ..._description() of a comment are asked about a user or an object
+     * named in text, which is not looked at */
+    bool unread = strncmp(name, "has_", 4) == 0 || strstr(name, "_description") != NULL;
+    for (size_t k = 0; k < f->n_args && !unread; k++)
       free(capture(t, f->args[k], 0));
     emit(t, session[i].rayfall);
     return;

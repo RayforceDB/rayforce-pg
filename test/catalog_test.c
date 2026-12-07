@@ -164,6 +164,10 @@ int main(void) {
   expect("SELECT t.name FROM (SELECT viewname AS name FROM pg_views UNION SELECT tablename "
          "FROM pg_tables WHERE schemaname = 'public') t ORDER BY 1",
          "Trades\nnotes\n");
+  expect("SELECT has_table_privilege(current_user, 'x', 'select'), "
+         "has_schema_privilege('public', 'usage'), col_description(1, 2) IS NULL, "
+         "obj_description(c.oid, 'pg_class') IS NULL FROM pg_class c WHERE relname = 'notes'",
+         "t|t|t|t\n");
   expect("SELECT udt_schema, column_default IS NULL, is_identity, is_generated "
          "FROM information_schema.columns LIMIT 1",
          "pg_catalog|t|NO|NEVER\n");

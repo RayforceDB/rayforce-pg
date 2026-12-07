@@ -122,7 +122,7 @@ connection.close()
 refused("0A000", in_a_transaction)
 connection.close()
 refused("0A000", lambda: all_.filter(id__in=all_.filter(ok=True).values("id")).count())
-refused("0A000", lambda: connection.introspection.table_names())
+same("orders" in connection.introspection.table_names(), True)
 
 with connection.cursor() as c:
     c.execute("drop table orders")
