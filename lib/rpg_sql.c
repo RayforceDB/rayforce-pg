@@ -435,6 +435,9 @@ const rpg_setting_t rpg_settings[] = {
     {"search_path", "\"$user\", public"},
     {"max_identifier_length", "63"},
     {"max_index_keys", "32"},
+    /* every statement is its own transaction */
+    {"transaction_isolation", "read committed"},
+    {"default_transaction_isolation", "read committed"},
 };
 const int rpg_nsettings = sizeof rpg_settings / sizeof *rpg_settings;
 

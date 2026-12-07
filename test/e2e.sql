@@ -11,5 +11,6 @@ SELEC;
 \d trades
 SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'Trades' AND ordinal_position < 3;
 SHOW server_version;
+SHOW TRANSACTION ISOLATION LEVEL;
 SELECT current_setting('server_version_num')::int/100 AS version;
 BEGIN;
