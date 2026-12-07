@@ -1909,17 +1909,27 @@ static source_t *add_source(tr_t *t, const char *name) {
   return &p[t->nsrcs++];
 }
 
-/* A FROM entry whose columns are a query's outputs, _c0, _c1, ... */
+/* A FROM entry whose columns are a query's outputs, after "(xcol " and the
+ * query: they are renamed _s0, _s1, ... here. A select makes its outputs
+ * one after another, each seeing those before it, so one read under the
+ * names it writes, _c0, _c1, ..., would read its own outputs. */
 static void add_query_source(tr_t *t, const char *name, const outs_t *o) {
   source_t *s = add_source(t, name);
   if (s == NULL)
     return;
+  emit(t, " [");
+  for (int c = 0; c < o->n; c++) {
+    char ref[24];
+    snprintf(ref, sizeof ref, "%s_s%d", c ? " " : "", c);
+    emit(t, ref);
+  }
+  emit(t, "])");
   s->own = calloc((size_t)o->n + 1, sizeof *s->own);
   s->refs = calloc((size_t)o->n + 1, sizeof *s->refs);
   s->cols = s->own;
   for (int c = 0; s->own != NULL && s->refs != NULL && c < o->n; c++) {
     char ref[24];
-    snprintf(ref, sizeof ref, "_c%d", c);
+    snprintf(ref, sizeof ref, "_s%d", c);
     s->own[c] = (rpg_column_t){strdup(o->names[c]), o->types[c]};
     s->refs[c] = strdup(ref);
     s->ncols = c + 1;
@@ -2370,7 +2380,7 @@ static void tr_from(tr_t *t, const PgQuery__Node *n) {
     for (int i = t->nctes; i-- > 0;) {
       if (strcmp(t->ctes[i].name, rv->relname) != 0)
         continue;
-      emit(t, t->ctes[i].text);
+      EMIT(t, "(xcol ", t->ctes[i].text);
       add_query_source(t, alias ? alias : t->ctes[i].name, &t->ctes[i].outs);
       return;
     }
@@ -2391,6 +2401,7 @@ static void tr_from(tr_t *t, const PgQuery__Node *n) {
       unsupported(t, r->lateral ? "LATERAL" : "this subquery in FROM");
       return;
     }
+    emit(t, "(xcol ");
     tr_query(t, r->subquery->select_stmt, &o);
     if (!t->failed)
       add_query_source(t, r->alias ? r->alias->aliasname : NULL, &o);
