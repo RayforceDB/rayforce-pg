@@ -70,6 +70,7 @@ typedef struct {
   int nparams;
   rpg_sql_t desc;  /* what the statement is, its parameters without values */
   bool described;  /* the client was told the result's types from desc */
+  unsigned id;     /* which Parse of this process made it */
 } prepared_t;
 
 /* A statement with its parameters bound, ready to run or run in part. */
@@ -80,6 +81,7 @@ typedef struct {
                        the result's own */
   int16_t *formats; /* of the result's columns: none, one for all, or each */
   int nformats;
+  unsigned of; /* the id of the statement it was bound from */
   bool ran;
   ray_t *res; /* the result, once run */
   int64_t pos; /* rows of it sent */
@@ -618,6 +620,8 @@ static void on_parse(client_t *c, const rpg_msg_t *m) {
     uint32_t told = i < st.desc.nparams ? rpg_type_oid(st.desc.ptypes[i]) : 0;
     st.poids[i] = given ? given : told ? told : RPG_OID_TEXT;
   }
+  static unsigned parses;
+  st.id = ++parses;
   c->stmts[c->nstmts++] = st;
   rpg_put_parse_complete(&c->out);
 }
@@ -695,6 +699,7 @@ static void on_bind(client_t *c, const rpg_msg_t *m) {
 
   int ncols = po.stmt.ncols;
   po.name = strdup(b.portal);
+  po.of = st->id;
   po.nformats = b.nresults;
   po.formats = calloc((size_t)b.nresults + 1, sizeof *po.formats);
   if (st->described && !c->skip)
@@ -782,6 +787,18 @@ static void on_describe(client_t *c, const rpg_msg_t *m) {
     else
       rpg_put_no_data(&c->out);
     st->described = true;
+    /* A portal bound before this, and not yet begun, gives its rows as
+     * the types told now. */
+    for (int k = 0; rows && k < c->nportals; k++) {
+      portal_t *p = &c->portals[k];
+      if (p->of != st->id || p->oids != NULL || p->pos != 0)
+        continue;
+      p->oids = calloc((size_t)d->ncols + 1, sizeof *p->oids);
+      if (p->oids == NULL)
+        c->out.oom = true;
+      else
+        memcpy(p->oids, oids, (size_t)d->ncols * sizeof *oids);
+    }
     free(oids);
     return;
   }

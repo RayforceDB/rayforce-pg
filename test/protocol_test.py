@@ -89,6 +89,16 @@ assert kinds == "12DCZ" and bodies[2].endswith(b"2"), (kinds, bodies[2])
 kinds, _ = answer(sock, by_qty, bind(b"", b"", params=(None,)), execute(b""), SYNC)
 assert kinds == "12DCZ", kinds  # NULL = NULL holds in rayforce: the row with no qty
 
+# Described after Bind, a statement's rows come as the types that told: a
+# sum of int4 was told as int8, eight bytes, though the result is int4.
+wide = parse(b"", b'SELECT "Id" + "Id" FROM "Trades" WHERE "Id" = 1')
+for early in (True, False):
+    d = describe(b"S", b"")
+    b = bind(b"", b"", results=(1,))
+    kinds, bodies = answer(sock, wide, *((d, b) if early else (b, d)), execute(b""), SYNC)
+    row = bodies[kinds.index("D")]
+    assert kinds.count("T") == 1 and row == struct.pack("!HiQ", 1, 8, 2), (early, kinds, row)
+
 # Statements that give no rows, and the empty one.
 kinds, bodies = answer(sock, parse(b"", b"CREATE TABLE proto (g uuid, n int)"),
                        describe(b"S", b""), bind(b"", b""), describe(b"P", b""),
