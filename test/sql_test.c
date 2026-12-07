@@ -419,6 +419,11 @@ int main(void) {
   bad("INSERT INTO narrow (i) VALUES (2147483648)", "22003", "integer");
   bad("INSERT INTO narrow (i) VALUES ('-2147483648')", "22003", "integer");
   bad("INSERT INTO narrow (e) VALUES (1e39)", "22003", "real");
+  bad("INSERT INTO narrow (e) VALUES (3.4028236e38)", "22003", "real");
+  does("INSERT INTO narrow (e, u) VALUES (3.4028235e38, 'e49a3eb4-5a61-488a-a195-b430d0cce14c')",
+       "(do (insert 'narrow (list (as 'I16 [0Nl]) (as 'I32 [0Nl]) (as 'F32 "
+       "[3.4028234999999999e+38]) (as 'GUID [\"e49a3eb4-5a61-488a-a195-b430d0cce14c\"]))) 0)",
+       "INSERT 0 1");
   bad("INSERT INTO narrow (e) VALUES ('-3.5e38'::real)", "22003", "real");
   bad("INSERT INTO dup VALUES (9223372036854775808, 1)", "22003", "bigint");
   bad("INSERT INTO dup VALUES (-9223372036854775808, 1)", "22003", "bigint");

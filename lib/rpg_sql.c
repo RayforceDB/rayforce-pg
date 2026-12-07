@@ -35,7 +35,6 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -2769,7 +2768,9 @@ static void check_range(tr_t *t, const rpg_column_t *col, const PgQuery__Node *v
   if (is_float(col->type)) {
     double d = strtod(s, &end);
     if (*s != '\0' && *end == '\0' &&
-        (errno == ERANGE ? fabs(d) > 1 : col->type == RAY_F32 && d - d == 0 && fabs(d) > FLT_MAX))
+        /* 0x1.ffffffp+127: half way from the greatest float to the next, were there one */
+        (errno == ERANGE ? fabs(d) > 1
+                         : col->type == RAY_F32 && d - d == 0 && fabs(d) >= 0x1.ffffffp+127))
       name = col->type == RAY_F32 ? "real" : "double precision";
   } else if (is_int(col->type) && col->type != RAY_U8 && is_whole(s)) {
     long long n = strtoll(s, &end, 10);
