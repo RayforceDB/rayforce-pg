@@ -6,6 +6,7 @@
 #   make e2e     run psql, and clients written by hand, against the service and a rayforce server
 #   make diff    compare answers with a real PostgreSQL (PG_BIN=its bin directory)
 #   make drivers run real drivers against the service (PYTHON=the python to use)
+#   make fuzz    fuzz the message reader and the translator (FUZZ_CC=a clang with libFuzzer)
 #   make clean   remove build output (keeps deps/)
 #   make distclean
 #
@@ -108,10 +109,26 @@ deps/postgresql-$(JDBC_VERSION).jar:
 drivers: build/rayforce-pg $(CORE)/rayforce $(JDBC_JAR)
 	JDBC_JAR=$(JDBC_JAR) ./test/drivers.sh $(CORE)/rayforce build/rayforce-pg
 
+# libFuzzer, which Apple's clang has not: FUZZ_CC names one that has.
+FUZZ_CC      ?= clang
+FUZZ_SECONDS ?= 60
+FUZZ_FLAGS    = -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined
+
+build/wire_fuzz: test/fuzz/wire_fuzz.c lib/rpg_wire.c lib/rpg_types.c $(LIB_HDRS) $(CORE_LIB)
+	@mkdir -p build
+	$(FUZZ_CC) $(FUZZ_FLAGS) $(filter-out $(CFLAGS),$(FLAGS)) -o $@ test/fuzz/wire_fuzz.c lib/rpg_wire.c lib/rpg_types.c $(CORE_LIB) $(LIBS)
+
+build/sql_fuzz: test/fuzz/sql_fuzz.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
+	@mkdir -p build
+	$(FUZZ_CC) $(FUZZ_FLAGS) $(filter-out $(CFLAGS),$(FLAGS)) -o $@ test/fuzz/sql_fuzz.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS)
+
+fuzz: build/wire_fuzz build/sql_fuzz
+	./test/fuzz.sh $(FUZZ_SECONDS)
+
 clean:
 	rm -rf build
 
 distclean: clean
 	rm -rf deps
 
-.PHONY: deps rayforce-pg test e2e diff drivers clean distclean
+.PHONY: deps rayforce-pg test e2e diff drivers fuzz clean distclean
