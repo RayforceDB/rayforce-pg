@@ -57,6 +57,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#define RPG_VERSION "0.1.0"
 #define MAX_CLIENTS 256 /* the core serves at most 256 IPC connections */
 
 enum { ST_STARTUP, ST_PASSWORD, ST_READY };
@@ -1061,8 +1062,11 @@ int main(int argc, char **argv) {
   const char *cert = NULL, *key = NULL;
   char *end;
   int opt;
-  while ((opt = getopt(argc, argv, "l:c:k:t:")) != -1) {
-    if (opt == 'l')
+  while ((opt = getopt(argc, argv, "l:c:k:t:V")) != -1) {
+    if (opt == 'V') {
+      puts("rayforce-pg " RPG_VERSION);
+      return 0;
+    } else if (opt == 'l')
       listen_arg = optarg;
     else if (opt == 'c')
       cert = optarg;
@@ -1081,10 +1085,12 @@ int main(int argc, char **argv) {
       !split_addr(argv[optind], "127.0.0.1", ray_host, sizeof ray_host, &port)) {
     fprintf(stderr,
             "usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT\n"
+            "       rayforce-pg -V\n"
             "  -l [HOST:]PORT  listen for PostgreSQL clients (default 127.0.0.1:5432)\n"
             "  -c CERT -k KEY  offer TLS with this certificate chain and key (PEM)\n"
             "  -t SECONDS      how long a client has to log in (default 60)\n"
-            "  [HOST:]PORT     the rayforce server (default host 127.0.0.1)\n");
+            "  [HOST:]PORT     the rayforce server (default host 127.0.0.1)\n"
+            "  -V              tell the version\n");
     return 2;
   }
   ray_port = (uint16_t)atoi(port);

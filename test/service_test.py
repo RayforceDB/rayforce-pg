@@ -72,6 +72,10 @@ try:
                            capture_output=True, timeout=10)
         assert p.returncode != 0 and p.stderr, (argv, p.returncode)
 
+    # The version, and nothing started.
+    p = subprocess.run([rayforce_pg, "-V"], capture_output=True, timeout=10)
+    assert p.returncode == 0 and p.stdout.startswith(b"rayforce-pg 0."), p
+
     # No rayforce behind the service: a client is told so, the service stays.
     service = start(rayforce_pg, "-l", str(pg_port), "-t", "2", str(ray_port))
     listening(pg_port)
