@@ -50,6 +50,7 @@ SELECT sym, sum(qty), avg(px) FROM trades GROUP BY sym ORDER BY sym;
 
 ```
 usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT
+       rayforce-pg -V
 ```
 
 | Option | Meaning | Default |
@@ -57,6 +58,7 @@ usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT
 | `-l [HOST:]PORT` | where to listen for PostgreSQL clients | `127.0.0.1:5432` |
 | `-c CERT -k KEY` | offer TLS with this certificate chain and key (PEM); TLS 1.2 at least | no TLS |
 | `-t SECONDS` | how long a client has to log in | `60` |
+| `-V` | tell the version and leave | |
 | `[HOST:]PORT` | the rayforce server | host `127.0.0.1` |
 
 Each client gets its own IPC connection to rayforce, opened with the
@@ -223,7 +225,11 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   repetition but `.*`.
 - One process, one thread: a statement being run holds every client until
   it ends, and a CancelRequest is not acted on. At most 256 clients at
-  once; one more is hung up on.
+  once; one more is told there are too many (SQLSTATE `53300`). Each
+  client takes two file descriptors, so 256 of them need `ulimit -n` over
+  the 256 that macOS gives by default.
+- The service keeps a whole result in memory while it sends it: a million
+  rows of four columns take some 100 MB.
 - An expression nested more than 400 deep, or of more than 3000 tokens
   with no comma between them, is refused with SQLSTATE `54001`.
 
