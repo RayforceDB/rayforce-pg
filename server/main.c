@@ -112,9 +112,8 @@ static uint16_t ray_port;
 
 /* Every global table of the server, as (name, the table cut to no rows). */
 static const char SCHEMA_QUERY[] =
-    "((fn [e] ((fn [ks] (map (fn [k] (list k (take (at e k) 0))) "
-    "(filter ks (map (fn [k] (== (type (at e k)) 'TABLE)) ks)))) (key e))) "
-    "(env 0))";
+    "((fn [e] ((fn [ks] (map (fn [k] (list k (take (at e k) 0))) ks)) "
+    "(filter (key e) (== (map type (value e)) 'TABLE)))) (env 0))";
 
 static char *sym_dup(int64_t id) {
   ray_t *s = ray_sym_str(id);
@@ -135,9 +134,8 @@ static void schema_free(rpg_schema_t *s) {
   memset(s, 0, sizeof *s);
 }
 
-/* Ask rayforce for its tables, and set the catalog's, in this process, to
- * describe them. An owned error, or NULL with `out` filled: rayforce's
- * tables and then the catalog's. */
+/* Ask rayforce for its tables. An owned error, or NULL with `out` filled:
+ * rayforce's tables and then the catalog's. */
 static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
   memset(out, 0, sizeof *out);
   ray_t *q = ray_str(SCHEMA_QUERY, sizeof SCHEMA_QUERY - 1);
@@ -167,28 +165,30 @@ static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
     }
   }
   ray_release(r);
-  rpg_buf_t def = {0};
-  if (ok) {
-    rpg_put_bytes(&def, "(do ", 4);
-    rpg_catalog_define(out, &def);
-    rpg_put_bytes(&def, "0)", 3);
-    ok = !def.oom;
-  }
   if (!ok) {
-    rpg_buf_free(&def);
     schema_free(out);
     return ray_error("oom", "out of memory reading the schema");
   }
-  ray_t *set = ray_eval_str((char *)def.data);
-  rpg_buf_free(&def);
-  if (RAY_IS_ERR(set)) {
-    schema_free(out);
-    return set;
-  }
-  ray_release(set);
   memcpy(tables + n, rpg_catalog_tables,
          (size_t)rpg_catalog_ntables * sizeof *tables);
   out->ntables = n + rpg_catalog_ntables;
+  return NULL;
+}
+
+/* Before a statement over the catalog is evaluated: set the catalog's
+ * tables, in this process, to describe rayforce's. An owned error, or
+ * NULL. */
+static ray_t *catalog_set(const rpg_schema_t *schema) {
+  rpg_buf_t def = {0};
+  rpg_put_bytes(&def, "(do ", 4);
+  rpg_catalog_define(schema, &def);
+  rpg_put_bytes(&def, "0)", 3);
+  ray_t *set = def.oom ? ray_error("oom", "out of memory reading the schema")
+                       : ray_eval_str((char *)def.data);
+  rpg_buf_free(&def);
+  if (RAY_IS_ERR(set))
+    return set;
+  ray_release(set);
   return NULL;
 }
 
@@ -496,8 +496,12 @@ static void on_query(client_t *c, const char *sql) {
       rpg_put_error(&c->out, "ERROR", stmt.sqlstate, stmt.error);
     else if (stmt.rayfall == NULL && !any)
       rpg_put_empty_query(&c->out);
-    else if (stmt.rayfall != NULL)
-      ok = run(c, &stmt);
+    else if (stmt.rayfall != NULL) {
+      ray_t *err = stmt.catalog ? catalog_set(&schema) : NULL;
+      if (err != NULL)
+        put_ray_error(c, err);
+      ok = err == NULL && run(c, &stmt);
+    }
     size_t next = stmt.next;
     stale = stmt.ddl;
     any = true;
@@ -651,8 +655,13 @@ static void on_bind(client_t *c, const rpg_msg_t *m) {
       ext_error(c, po.stmt.sqlstate, "%s", po.stmt.error);
     else if (ext_schema(c, &schema)) {
       rpg_sql_free(&po.stmt);
+      ray_t *err = NULL;
       if (!rpg_sql_translate(sql, &schema, &po.stmt))
         ext_error(c, po.stmt.sqlstate, "%s", po.stmt.error);
+      else if (po.stmt.catalog && (err = catalog_set(&schema)) != NULL) {
+        put_ray_error(c, err);
+        c->skip = true;
+      }
       schema_free(&schema);
     }
   }
