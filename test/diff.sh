@@ -40,8 +40,18 @@ until psql "$rpg" -X -qAtc ";" >/dev/null 2>&1; do
   [ $i -lt 50 ] || { echo "diff: rayforce-pg did not start" >&2; exit 1; }
   sleep 0.2
 done
-psql "$pg" -X -q -v ON_ERROR_STOP=1 -f "$dir/data.sql"
-psql "$rpg" -X -q -v ON_ERROR_STOP=1 -f "$dir/data.sql"
+# Twenty thousand rows, a thousand to a statement.
+awk 'BEGIN {
+  print "CREATE TABLE big (id bigint, grp bigint, sym text, v float8, d date);"
+  for (i = 1; i <= 20000; i++) {
+    printf("%s(%d, %d, '"'"'S%d'"'"', %d.%02d, '"'"'2021-%02d-%02d'"'"')%s\n",
+      (i % 1000 == 1 ? "INSERT INTO big VALUES " : ""), i, i % 97, i % 13, int(i / 4), i % 4 * 25,
+      i % 12 + 1, i % 28 + 1, (i % 1000 == 0 ? ";" : ","))
+  }
+}' >"$tmp/big.sql"
+for to in "$pg" "$rpg"; do
+  psql "$to" -X -q -v ON_ERROR_STOP=1 -f "$dir/data.sql" -f "$tmp/big.sql"
+done
 
 n=0
 failed=0

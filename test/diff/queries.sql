@@ -81,3 +81,56 @@ DELETE FROM t
 SELECT count(*) FROM t
 DROP TABLE t
 CREATE TABLE t (a int); INSERT INTO t VALUES (5); SELECT a FROM t; DROP TABLE t
+# Values at the edges of their types.
+SELECT k, i2, i4, i8 FROM edge WHERE k < 6 ORDER BY k
+SELECT k, f4, f8 FROM edge WHERE k < 6 ORDER BY k
+SELECT k, d, t, ts FROM edge WHERE k < 6 ORDER BY k
+SELECT k FROM edge WHERE d < '1970-01-01' AND k < 6 ORDER BY k
+SELECT k FROM edge WHERE k < 6 AND (d > '2000-01-01' OR ts < '1800-01-01') ORDER BY k
+SELECT k FROM edge WHERE ts <= '1970-01-01' AND t >= '12:00:00' ORDER BY k
+SELECT k FROM edge WHERE i8 = 9223372036854775807 OR i4 = -2147483647 OR i2 = 32767 ORDER BY k
+SELECT k FROM edge WHERE k < 6 AND (i8 > 9223372036854775806 OR i8 < -9223372036854775806) ORDER BY k
+SELECT k FROM edge WHERE f8 > 1e308 OR f8 = 5e-324 OR f4 > 1e38 ORDER BY k
+SELECT min(i2), max(i2), min(i4), max(i4), min(i8), max(i8), min(d), max(d), min(ts), max(ts), min(t), max(t) FROM edge WHERE k < 6
+SELECT k, i2 + 1, i4 - 1, i8 + 1 FROM edge WHERE k > 1 AND k < 6 ORDER BY k
+SELECT k, i4::bigint * 4, i2::bigint * 70000, f4::float8 FROM edge WHERE k < 6 ORDER BY k
+SELECT sum(i2), sum(i4), count(*) FROM edge WHERE k < 6
+SELECT k, ts::date FROM edge WHERE k < 6 ORDER BY k
+# Text that needs care on the way in and out.
+SELECT k, s, octet_length(s) FROM edge ORDER BY k
+SELECT k FROM edge WHERE s = E'tab\there' OR s = E'line\nbreak' OR s = E'cr\rhere' ORDER BY k
+SELECT k FROM edge WHERE s = E'back\\slash "quoted" it''s'
+SELECT k FROM edge WHERE s LIKE E'%\n%' OR s LIKE '%✓%' OR s LIKE '%[brack]%' ORDER BY k
+SELECT k, upper(s), s || E'\t' || s FROM edge WHERE k > 5 AND k <> 8 ORDER BY k
+SELECT E'a\tb', E'a\nb', 'it''s', E'\\', '"', '(', ';'
+UPDATE edge SET s = E'new\nline\ttab "q" \\' WHERE k = 9
+SELECT s FROM edge WHERE k = 9
+DELETE FROM edge WHERE s = E'new\nline\ttab "q" \\'
+SELECT count(*) FROM edge
+# uuid and bool.
+SELECT * FROM ids ORDER BY k
+SELECT k FROM ids WHERE u = 'e49a3eb4-5a61-488a-a195-b430d0cce14d'
+SELECT k FROM ids WHERE u = 'E49A3EB4-5A61-488A-A195-B430D0CCE14D' OR u = '00000000-0000-0000-0000-000000000001' ORDER BY k
+SELECT k FROM ids WHERE u IN ('e49a3eb4-5a61-488a-a195-b430d0cce14d', 'ffffffff-ffff-ffff-ffff-ffffffffffff') ORDER BY k
+SELECT k FROM ids WHERE u NOT IN ('ffffffff-ffff-ffff-ffff-ffffffffffff') AND NOT b ORDER BY k
+SELECT u, count(*) FROM ids GROUP BY u ORDER BY u
+SELECT k FROM ids ORDER BY u DESC
+SELECT b, count(*) FROM ids GROUP BY b ORDER BY b
+# A table of twenty thousand rows.
+SELECT count(*), sum(id), min(id), max(id), sum(v), min(v), max(v), count(DISTINCT sym), count(DISTINCT grp) FROM big
+SELECT grp, count(*), sum(id), max(v) FROM big GROUP BY grp ORDER BY grp
+SELECT sym, count(*), sum(v), min(d), max(d) FROM big GROUP BY sym ORDER BY sym
+SELECT grp, sym, count(*) FROM big WHERE id % 7 = 0 GROUP BY grp, sym ORDER BY 3 DESC, 1, 2 LIMIT 25
+SELECT id, sym, v FROM big ORDER BY v DESC, id LIMIT 10
+SELECT id FROM big WHERE v BETWEEN 100 AND 101 AND sym <> 'S3' ORDER BY id
+SELECT id, d FROM big WHERE d = '2021-02-28' AND grp < 5 ORDER BY id
+SELECT DISTINCT grp FROM big WHERE sym = 'S0' ORDER BY grp DESC LIMIT 5 OFFSET 3
+SELECT count(*) FROM big a JOIN big b ON a.id = b.grp WHERE a.sym = b.sym
+SELECT a.grp, count(*), sum(b.v) FROM big a JOIN big b ON b.grp = a.id WHERE a.id < 50 GROUP BY a.grp ORDER BY 2 DESC, 1 LIMIT 7
+SELECT s.name, count(*), sum(g.v) FROM big g JOIN syms s ON s.lot = g.grp GROUP BY s.name ORDER BY s.name
+SELECT count(*) FROM big g LEFT JOIN syms s ON s.lot = g.grp WHERE s.name IS NULL
+SELECT count(*) FROM (SELECT grp, max(id) AS top FROM big GROUP BY grp) x WHERE top > 19990
+SELECT id, sym FROM big ORDER BY id LIMIT 3 OFFSET 19998
+UPDATE big SET v = v + 1 WHERE grp = 3
+DELETE FROM big WHERE id % 2 = 0 AND grp > 50
+SELECT count(*), sum(v), sum(id) FROM big
