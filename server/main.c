@@ -806,12 +806,13 @@ static void on_execute(client_t *c, const rpg_msg_t *m) {
       c->skip = true;
       return;
     }
+    int64_t sent = to - p->pos;
     p->pos = to;
     if (to < nrows) {
       rpg_put_portal_suspended(&c->out);
       return;
     }
-    snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag, nrows);
+    snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag, sent); /* as PostgreSQL */
   } else if (p->stmt.kind == RPG_COUNT && p->res != NULL) {
     snprintf(tag, sizeof tag, "%s %" PRId64, p->stmt.tag,
              p->res->type == -RAY_I64 ? p->res->i64 : 0);
