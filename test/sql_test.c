@@ -481,6 +481,13 @@ int main(void) {
      "(select {from: Trades _c0: Sym where: (and (in Qty [10 20]) (like Sym \"a*\")) take: 1})",
      "Sym");
   does("INSERT INTO dup VALUES (1::BIGINT, '2'::BIGINT)", "(do (insert 'dup (list (as 'I64 [1]) (as 'I64 [2]))) 0)", "INSERT 0 1");
+  /* upper() and lower() of a constant are done here: an ORM matches without
+   * regard to case by UPPER(x) LIKE UPPER('%a%'). */
+  ok("SELECT sym FROM trades WHERE upper(sym::text) LIKE UPPER('%a_1%') AND "
+     "lower(sym) = LOWER('Ab'::text)", 
+     "(select {from: Trades _c0: Sym where: (and (like (upper Sym) \"*A?1*\") "
+     "(== (lower Sym) \"ab\"))})",
+     "Sym");
   bad("SELECT sym FROM trades WHERE qty > ANY (ARRAY[1, 2])", "0A000", "this ANY form");
   bad("SELECT a.b.c.d FROM trades", "0A000", "this column reference");
   describes("INSERT INTO trades (sym, qty, ok) VALUES ($1::VARCHAR, $2::BIGINT, $3)",

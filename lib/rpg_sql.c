@@ -900,18 +900,41 @@ static void tr_like_pattern(tr_t *t, const char *p) {
   rpg_buf_free(&glob);
 }
 
+/* The text of a string constant, or of upper() or lower() of one, in ASCII
+ * as rayforce's are; owned, NULL when `n` is neither. An ORM writes
+ * UPPER(x) LIKE UPPER('%a%'), and rayforce's upper of a constant is a symbol. */
+static char *const_text(const PgQuery__Node *n) {
+  int fold = 0;
+  n = uncast(n);
+  if (n->node_case == PG_QUERY__NODE__NODE_FUNC_CALL && n->func_call->n_args == 1 &&
+      n->func_call->over == NULL) {
+    const char *name = func_name(n->func_call);
+    fold = name == NULL ? 0 : strcmp(name, "upper") == 0 ? 1 : strcmp(name, "lower") == 0 ? -1 : 0;
+    if (fold == 0)
+      return NULL;
+    n = uncast(n->func_call->args[0]);
+  }
+  if (!is_string_const(n))
+    return NULL;
+  char *s = strdup(n->a_const->sval->sval);
+  for (char *p = s; s != NULL && fold != 0 && *p != '\0'; p++)
+    *p = (char)(fold > 0 ? (*p >= 'a' && *p <= 'z' ? *p - 32 : *p)
+                         : (*p >= 'A' && *p <= 'Z' ? *p + 32 : *p));
+  return s;
+}
+
 /* LIKE, IN, BETWEEN and NULLIF: the forms of A_Expr that are no operator. */
 static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   const char *op = e->n_name == 1 ? string_of(e->name[0]) : "";
   bool negated = op != NULL && (op[0] == '!' || strcmp(op, "<>") == 0);
   int8_t lt = type_of(t, e->lexpr);
-  char *x = NULL;
+  char *x = NULL, *pattern;
 
   switch (e->kind) {
   case PG_QUERY__A__EXPR__KIND__AEXPR_LIKE:
   case PG_QUERY__A__EXPR__KIND__AEXPR_ILIKE:
-    if (!is_string_const(uncast(e->rexpr)) &&
-        uncast(e->rexpr)->node_case != PG_QUERY__NODE__NODE_PARAM_REF) {
+    pattern = const_text(e->rexpr);
+    if (pattern == NULL && uncast(e->rexpr)->node_case != PG_QUERY__NODE__NODE_PARAM_REF) {
       unsupported(t, "LIKE with a pattern that is not a constant");
       return;
     }
@@ -923,10 +946,11 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
     emit(t, any ? "(lower " : "");
     tr_expr(t, e->lexpr, RAY_STR);
     emit(t, any ? ") (lower " : " ");
-    if (is_string_const(uncast(e->rexpr)))
-      tr_like_pattern(t, uncast(e->rexpr)->a_const->sval->sval);
+    if (pattern != NULL)
+      tr_like_pattern(t, pattern);
     else
       tr_param(t, uncast(e->rexpr)->param_ref, RAY_STR);
+    free(pattern);
     emit(t, any ? ")" : "");
     emit(t, negated ? "))" : ")");
     return;
@@ -1098,6 +1122,13 @@ static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
 static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   const char *name = func_name(f);
   int8_t arg = f->n_args ? type_of(t, f->args[0]) : 0;
+  char *folded = const_text(&(PgQuery__Node){.node_case = PG_QUERY__NODE__NODE_FUNC_CALL,
+                                             .func_call = (PgQuery__FuncCall *)f});
+  if (folded != NULL) {
+    emit_string(t, folded);
+    free(folded);
+    return;
+  }
   if (f->over != NULL || f->agg_filter != NULL || f->n_agg_order > 0 ||
       f->agg_distinct || f->agg_star || f->func_variadic)
     goto refused;
