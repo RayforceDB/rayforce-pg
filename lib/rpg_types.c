@@ -410,7 +410,9 @@ bool rpg_binary_text(uint32_t oid, const uint8_t *data, size_t len,
     int64_t days = floor_div(v, INT64_C(86400000000));
     n = (size_t)fmt_date(s, sizeof s, days);
     s[n++] = ' ';
-    n += (size_t)fmt_time_us(s + n, sizeof s - n, v - days * INT64_C(86400000000), 6);
+    /* not v less the days: the days of the least timestamps are below int64 */
+    int64_t us = v % INT64_C(86400000000);
+    n += (size_t)fmt_time_us(s + n, sizeof s - n, us < 0 ? us + INT64_C(86400000000) : us, 6);
     break;
   }
   case RPG_OID_UUID:

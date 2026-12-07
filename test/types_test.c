@@ -166,6 +166,22 @@ int main(void) {
   CHECK(rpg_binary_text(RPG_OID_VARCHAR, (const uint8_t *)"ab", 2, &t) &&
         t.len == 2 && memcmp(t.data, "ab", 2) == 0);
   rpg_buf_free(&t);
+  /* The least and the greatest of a type, as a client may send them: read
+   * without overflow, whatever the text. */
+  static const uint32_t all[] = {RPG_OID_INT2, RPG_OID_INT4,  RPG_OID_INT8, RPG_OID_FLOAT4,
+                                 RPG_OID_FLOAT8, RPG_OID_DATE, RPG_OID_TIME, RPG_OID_TIMESTAMP};
+  for (size_t k = 0; k < sizeof all / sizeof *all; k++)
+    for (int fill = 0; fill < 2; fill++) {
+      uint8_t edge[8];
+      memset(edge, fill ? 0xFF : 0x00, sizeof edge);
+      edge[0] = fill ? 0x7F : 0x80;
+      size_t width = all[k] == RPG_OID_INT2 ? 2
+                     : all[k] == RPG_OID_INT4 || all[k] == RPG_OID_FLOAT4 || all[k] == RPG_OID_DATE
+                           ? 4
+                           : 8;
+      rpg_binary_text(all[k], edge, width, &t);
+    }
+  rpg_buf_free(&t);
   CHECK(rpg_oid_type(RPG_OID_INT4) == RAY_I32 && rpg_oid_type(RPG_OID_VARCHAR) == RAY_STR &&
         rpg_oid_type(RPG_OID_UNKNOWN) == 0);
 
