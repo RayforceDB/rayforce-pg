@@ -2890,7 +2890,6 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
           ? ins->select_stmt->select_stmt
           : NULL;
   const char *refused = ins->on_conflict_clause    ? "ON CONFLICT"
-                        : ins->n_returning_list    ? "RETURNING"
                         : ins->with_clause         ? "WITH"
                         : !sel                     ? "INSERT of default values"
                         : sel->n_values_lists == 0 ? "INSERT ... SELECT"
@@ -2952,8 +2951,10 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
   }
 
   EMIT(t, "(do (insert '", tb->name, " (list");
-  for (int c = 0; c < tb->ncols && !t->failed; c++) {
+  size_t *at = calloc((size_t)tb->ncols + 1, sizeof *at); /* where each column's values begin */
+  for (int c = 0; c < tb->ncols && !t->failed && at != NULL; c++) {
     const rpg_column_t *col = &tb->cols[c];
+    at[c] = t->out.len;
     if (source[c] < 0 || (size_t)source[c] >= width) {
       emit_nulls(t, col, nrows);
       continue;
@@ -2984,10 +2985,61 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
     }
     emit(t, "])");
   }
-  emit(t, ")) 0)");
+  if (at == NULL) {
+    fail(t, RPG_OOM, "out of memory");
+  } else if (ins->n_returning_list == 0) {
+    emit(t, ")) 0)");
+    snprintf(stmt->tag, sizeof stmt->tag, "INSERT 0 %zu", nrows);
+    stmt->kind = RPG_DONE;
+  } else if (!t->failed) {
+    /* RETURNING: the rows as they were written, which are at hand. */
+    at[tb->ncols] = t->out.len;
+    rpg_buf_t names = {0}, values = {0};
+    int8_t *types = malloc((size_t)tb->ncols * (ins->n_returning_list + 1));
+    for (size_t i = 0; i < ins->n_returning_list && !t->failed && types != NULL; i++) {
+      const PgQuery__ResTarget *rt = ins->returning_list[i]->res_target;
+      const PgQuery__ColumnRef *ref =
+          rt->val->node_case == PG_QUERY__NODE__NODE_COLUMN_REF ? rt->val->column_ref : NULL;
+      const char *name = ref != NULL && ref->n_fields > 0 ? string_of(ref->fields[ref->n_fields - 1])
+                                                         : NULL;
+      bool star = ref != NULL && ref->n_fields > 0 &&
+                  ref->fields[ref->n_fields - 1]->node_case == PG_QUERY__NODE__NODE_A_STAR;
+      int c = star ? 0 : name ? find_name(name, tb->cols, tb->ncols, sizeof(rpg_column_t)) : -1;
+      if (ref == NULL) {
+        unsupported(t, "RETURNING of what is not a column of the table");
+        break;
+      }
+      if (c < 0) {
+        fail(t, RPG_NO_COLUMN, "column \"%s\" does not exist", name);
+        break;
+      }
+      for (int last = star ? tb->ncols - 1 : c; c <= last && !t->failed; c++) {
+        const char *label = !star && rt->name != NULL && *rt->name != '\0' ? rt->name : tb->cols[c].name;
+        if (!plain_name(t, label) || !push(&stmt->names, &stmt->ncols, strdup(label))) {
+          if (!t->failed)
+            fail(t, RPG_OOM, "out of memory");
+          break;
+        }
+        types[stmt->ncols - 1] = tb->cols[c].type;
+        if (names.len > 0)
+          rpg_put_bytes(&names, " ", 1);
+        rpg_put_bytes(&names, label, strlen(label));
+        rpg_put_bytes(&values, t->out.data + at[c], at[c + 1] - at[c]);
+      }
+    }
+    emit(t, ")) (table [");
+    emit_buf(t, &names);
+    emit(t, "] (list");
+    emit_buf(t, &values);
+    emit(t, ")))");
+    if (types == NULL)
+      fail(t, RPG_OOM, "out of memory");
+    stmt->types = types;
+    strcpy(stmt->tag, "INSERT 0");
+    stmt->kind = RPG_ROWS;
+  }
+  free(at);
   free(source);
-  snprintf(stmt->tag, sizeof stmt->tag, "INSERT 0 %zu", nrows);
-  stmt->kind = RPG_DONE;
 }
 
 /* UPDATE and DELETE answer how many rows they changed: counted first, by
@@ -3016,9 +3068,40 @@ static void tr_where(tr_t *t, const PgQuery__Node *where, rpg_buf_t *out) {
   *out = swap_out(t, saved);
 }
 
+/* RETURNING of an UPDATE or a DELETE: SELECT <list> FROM <table> WHERE
+ * <where>, into `rows`, with the result described in `stmt`. */
+static void returning(tr_t *t, PgQuery__Node **list, size_t n, PgQuery__RangeVar *rel,
+                      PgQuery__Node *where, rpg_sql_t *stmt, rpg_buf_t *rows) {
+  PgQuery__Node from = PG_QUERY__NODE__INIT;
+  PgQuery__Node *froms[] = {&from};
+  PgQuery__SelectStmt sel = PG_QUERY__SELECT_STMT__INIT;
+  from.node_case = PG_QUERY__NODE__NODE_RANGE_VAR;
+  from.range_var = rel;
+  sel.op = PG_QUERY__SET_OPERATION__SETOP_NONE;
+  sel.target_list = list;
+  sel.n_target_list = n;
+  sel.from_clause = froms;
+  sel.n_from_clause = 1;
+  sel.where_clause = where;
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  tr_select(t, &sel, stmt);
+  *rows = swap_out(t, saved);
+}
+
+/* Whether the text of a WHERE clause has the column's name in it: by the
+ * letters, so a string that has them counts too. */
+static bool mentions(const rpg_buf_t *where, const char *name) {
+  size_t n = strlen(name);
+  for (size_t i = 0; i + n <= where->len; i++)
+    if (memcmp(where->data + i, name, n) == 0 &&
+        (i == 0 || !(isalnum(where->data[i - 1]) || where->data[i - 1] == '_')) &&
+        (i + n == where->len || !(isalnum(where->data[i + n]) || where->data[i + n] == '_')))
+      return true;
+  return false;
+}
+
 static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
   const char *refused = u->n_from_clause      ? "UPDATE ... FROM"
-                        : u->n_returning_list ? "RETURNING"
                         : u->with_clause      ? "WITH"
                                               : NULL;
   if (refused != NULL) {
@@ -3043,6 +3126,9 @@ static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
       fail(t, RPG_AMBIGUOUS, "column \"%s\" is ambiguous", r->name);
     else if (r->val->node_case == PG_QUERY__NODE__NODE_SET_TO_DEFAULT)
       unsupported(t, "DEFAULT");
+    else if (u->n_returning_list > 0 && mentions(&where, t->table->cols[c].name))
+      /* the rows are read back by the WHERE, which must find them again */
+      unsupported(t, "UPDATE ... RETURNING that sets a column of its WHERE");
     else {
       EMIT(t, t->table->cols[c].name, ": ");
       check_range(t, &t->table->cols[c], r->val);
@@ -3054,6 +3140,19 @@ static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
   rpg_put_bytes(&t->out, where.data, where.len);
   emit(t, "})");
   change = swap_out(t, saved);
+  if (u->n_returning_list > 0 && !t->failed) {
+    /* the rows after the change, found by the same WHERE */
+    rpg_buf_t rows;
+    returning(t, u->returning_list, u->n_returning_list, u->relation, u->where_clause, stmt, &rows);
+    emit(t, "(do ");
+    emit_buf(t, &change);
+    emit(t, " ");
+    emit_buf(t, &rows);
+    emit(t, ")");
+    rpg_buf_free(&where);
+    strcpy(stmt->tag, "UPDATE");
+    return;
+  }
   emit_counted(t, &change, &where);
   strcpy(stmt->tag, "UPDATE");
   stmt->kind = RPG_COUNT;
@@ -3061,7 +3160,6 @@ static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
 
 static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
   const char *refused = d->n_using_clause     ? "DELETE ... USING"
-                        : d->n_returning_list ? "RETURNING"
                         : d->with_clause      ? "WITH"
                                               : NULL;
   if (refused != NULL) {
@@ -3083,6 +3181,19 @@ static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
     EMIT(t, "(set ", t->table->name, " (take ", t->table->name, " 0))");
   }
   change = swap_out(t, saved);
+  if (d->n_returning_list > 0 && !t->failed) {
+    /* the rows as they were, read before they go */
+    rpg_buf_t rows;
+    returning(t, d->returning_list, d->n_returning_list, d->relation, d->where_clause, stmt, &rows);
+    emit(t, "((fn [r] (do ");
+    emit_buf(t, &change);
+    emit(t, " r)) ");
+    emit_buf(t, &rows);
+    emit(t, ")");
+    rpg_buf_free(&where);
+    strcpy(stmt->tag, "DELETE");
+    return;
+  }
   emit_counted(t, &change, &where);
   strcpy(stmt->tag, "DELETE");
   stmt->kind = RPG_COUNT;

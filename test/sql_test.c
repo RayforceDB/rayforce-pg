@@ -108,6 +108,26 @@ static void does(const char *sql, const char *rayfall, const char *tag) {
   rpg_sql_free(&r);
 }
 
+/* `sql` is a statement that changes something and answers with rows: it
+ * translates to `rayfall`, names its columns `names`, with tag `tag`. */
+static void returns(const char *sql, const char *rayfall, const char *names, const char *tag) {
+  rpg_sql_t r;
+  char got[256] = "";
+  bool done = rpg_sql_translate(sql, &schema, &r) && r.rayfall != NULL;
+  for (int i = 0; done && i < r.ncols; i++) {
+    if (i)
+      strcat(got, ",");
+    strcat(got, r.names[i]);
+  }
+  if (!done || r.kind != RPG_ROWS || strcmp(r.rayfall, rayfall) != 0 ||
+      strcmp(got, names) != 0 || strcmp(r.tag, tag) != 0) {
+    fprintf(stderr, "sql: %s\n  got  %s  [%s] [%s]\n  want %s  [%s] [%s]\n", sql,
+            done ? r.rayfall : r.error ? r.error : "no statement", got, r.tag, rayfall, names, tag);
+    failures++;
+  }
+  rpg_sql_free(&r);
+}
+
 /* `sql`, which holds parameters, is described: `ptypes` and `types` are the
  * rayforce types of the parameters and of the result's columns. */
 static void describes(const char *sql, const int8_t *ptypes, int nparams,
@@ -411,7 +431,31 @@ int main(void) {
   bad("INSERT INTO trades (sym) VALUES ('a')", "0A000", "\"Ok\" cannot hold a NULL");
   bad("INSERT INTO dup VALUES (1 + 1, 2)", "0A000", "not a constant");
   bad("INSERT INTO dup SELECT * FROM dup", "0A000", "INSERT ... SELECT");
-  bad("INSERT INTO dup VALUES (1, 2) RETURNING *", "0A000", "RETURNING");
+  /* RETURNING: of an INSERT the rows as written, of an UPDATE the rows read
+   * back by its WHERE, of a DELETE the rows read before they go. */
+  returns("INSERT INTO dup VALUES (1, 2), (3, NULL) RETURNING \"AB\", \"Ab\" AS new",
+          "(do (insert 'dup (list (as 'I64 [1 3]) (as 'I64 [2 0Nl]))) "
+          "(table [AB new] (list (as 'I64 [2 0Nl]) (as 'I64 [1 3]))))",
+          "AB,new", "INSERT 0");
+  returns("INSERT INTO dup VALUES (1, 2) RETURNING *",
+          "(do (insert 'dup (list (as 'I64 [1]) (as 'I64 [2]))) "
+          "(table [Ab AB] (list (as 'I64 [1]) (as 'I64 [2]))))",
+          "Ab,AB", "INSERT 0");
+  returns("UPDATE narrow SET i = i + 1 WHERE h < 3 RETURNING h, i",
+          "(do (update {i: (as 'I32 (+ i 1)) from: 'narrow where: (< h 3)}) "
+          "(select {from: narrow _c0: h _c1: i where: (< h 3)}))",
+          "h,i", "UPDATE");
+  returns("DELETE FROM narrow WHERE h = 2 RETURNING i",
+          "((fn [r] (do (delete {from: 'narrow where: (== h 2)}) r)) "
+          "(select {from: narrow _c0: i where: (== h 2)}))",
+          "i", "DELETE");
+  returns("DELETE FROM narrow RETURNING h",
+          "((fn [r] (do (set narrow (take narrow 0)) r)) (select {from: narrow _c0: h}))",
+          "h", "DELETE");
+  bad("INSERT INTO dup VALUES (1, 2) RETURNING \"Ab\" + 1", "0A000", "RETURNING of what is not a column");
+  bad("INSERT INTO dup VALUES (1, 2) RETURNING nope", "42703", "nope");
+  bad("UPDATE narrow SET h = 9 WHERE h = 1 RETURNING h", "0A000", "sets a column of its WHERE");
+  bad("UPDATE narrow SET i = 1 RETURNING nope", "42703", "nope");
   bad("INSERT INTO dup VALUES ('x', 2)", "22P02", "type integer");
   /* A constant its column cannot keep is refused, where rayforce would cut
    * it to fit; the least value of an integer type is rayforce's NULL. */
