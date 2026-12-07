@@ -457,6 +457,9 @@ int main(void) {
   chain(300, NULL);
   chain(1000, "54001");
   chain(100000, "54001");
+  /* A time cut short at its hour: found by fuzzing, which read past it. */
+  bad("SELECT sym FROM trades WHERE ts >= '2026-07-10 09'", "22007", "type timestamp");
+  bad("SELECT sym FROM trades WHERE tm = '09'", "22007", "type time");
   bad("BEGIN", "0A000", "a transaction is not supported");
   bad("COMMIT", "0A000", "a transaction is not supported");
   bad("ROLLBACK TO a", "0A000", "a transaction is not supported");
