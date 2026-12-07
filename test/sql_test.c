@@ -602,6 +602,17 @@ int main(void) {
       strcmp(two + r.next, " SELECT qty FROM trades") != 0)
     failures++, fprintf(stderr, "sql: the second statement is not found\n");
   rpg_sql_free(&r);
+  /* Parsed once, each statement is translated in its turn. */
+  rpg_parsed_t *both = rpg_sql_parse(two, &r);
+  if (both == NULL || rpg_sql_count(both) != 2 ||
+      !rpg_sql_translate_at(both, 1, &schema, &r) || r.rayfall == NULL ||
+      strstr(r.rayfall, "Qty") == NULL || r.next != 0)
+    failures++, fprintf(stderr, "sql: the second of two parsed statements\n");
+  rpg_sql_free(&r);
+  rpg_sql_parsed_free(both);
+  if (rpg_sql_parse("SELECT 1; SELEC 2", &r) != NULL || strcmp(r.sqlstate, "42601") != 0)
+    failures++, fprintf(stderr, "sql: a syntax error anywhere fails the parse\n");
+  rpg_sql_free(&r);
 
   describes("SELECT sym, qty + $1, px, day, ok, count(*) FROM trades WHERE sym = $2 "
             "AND day > $3 AND sym LIKE $4 GROUP BY sym, qty, px, day, ok LIMIT $5",

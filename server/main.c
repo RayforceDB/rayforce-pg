@@ -480,8 +480,15 @@ static bool run(client_t *c, const rpg_sql_t *stmt) {
  * it, as in PostgreSQL. */
 static void on_query(client_t *c, const char *sql) {
   rpg_schema_t schema = {0};
-  bool stale = true, any = false;
-  for (;;) {
+  rpg_sql_t stmt;
+  rpg_parsed_t *parsed = rpg_sql_parse(sql, &stmt);
+  if (parsed == NULL) {
+    rpg_put_error(&c->out, "ERROR", stmt.sqlstate, stmt.error);
+    rpg_sql_free(&stmt);
+  }
+  int n = parsed != NULL ? rpg_sql_count(parsed) : 0;
+  bool stale = true;
+  for (int i = 0; parsed != NULL && i < (n > 0 ? n : 1); i++) {
     if (stale) {
       schema_free(&schema);
       ray_t *err = schema_fetch(c->ipc, &schema);
@@ -490,26 +497,23 @@ static void on_query(client_t *c, const char *sql) {
         break;
       }
     }
-    rpg_sql_t stmt;
-    bool ok = rpg_sql_translate(sql, &schema, &stmt);
+    bool ok = rpg_sql_translate_at(parsed, i, &schema, &stmt);
     if (!ok)
       rpg_put_error(&c->out, "ERROR", stmt.sqlstate, stmt.error);
-    else if (stmt.rayfall == NULL && !any)
+    else if (stmt.rayfall == NULL)
       rpg_put_empty_query(&c->out);
-    else if (stmt.rayfall != NULL) {
+    else {
       ray_t *err = stmt.catalog ? catalog_set(&schema) : NULL;
       if (err != NULL)
         put_ray_error(c, err);
       ok = err == NULL && run(c, &stmt);
     }
-    size_t next = stmt.next;
     stale = stmt.ddl;
-    any = true;
     rpg_sql_free(&stmt);
-    if (!ok || next == 0)
+    if (!ok)
       break;
-    sql += next;
   }
+  rpg_sql_parsed_free(parsed);
   schema_free(&schema);
   rpg_put_ready(&c->out, 'I');
 }

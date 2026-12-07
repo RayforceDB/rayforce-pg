@@ -102,6 +102,20 @@ typedef struct {
   char *error;
 } rpg_sql_t;
 
+/* All the statements of `sql`, parsed once: what a text of many statements
+ * is translated from, each in its turn. NULL when the text cannot be
+ * parsed, with out->error and out->sqlstate saying why; free `out` with
+ * rpg_sql_free then. */
+typedef struct rpg_parsed rpg_parsed_t;
+rpg_parsed_t *rpg_sql_parse(const char *sql, rpg_sql_t *out);
+int rpg_sql_count(const rpg_parsed_t *p);
+void rpg_sql_parsed_free(rpg_parsed_t *p);
+
+/* rpg_sql_translate of statement `at`, counted from 0, of a parsed text;
+ * of a text with no statement, at 0, it is the empty statement. */
+bool rpg_sql_translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *schema,
+                          rpg_sql_t *out);
+
 /* Translate the first statement of `sql`; a caller runs it and goes on from
  * out->next, with the schema read again after a statement that changed it.
  * true: `out` holds the statement. false: out->error and out->sqlstate say

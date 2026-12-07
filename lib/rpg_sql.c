@@ -3118,7 +3118,7 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
     EMIT(t, i ? " " : "", c->table_elts[i]->column_def->colname);
   emit(t, "] (list");
   emit_buf(t, &cols);
-  emit(t, "))) 0)");
+  emit(t, "))) 0))");
 }
 
 static void tr_drop(tr_t *t, const PgQuery__DropStmt *d, rpg_sql_t *stmt) {
@@ -3633,29 +3633,62 @@ static bool too_long_a_run(const char *sql) {
   return too;
 }
 
-static bool translate(const char *sql, const rpg_schema_t *schema,
-                      rpg_sql_t *out, bool describe) {
-  memset(out, 0, sizeof *out);
-  tr_t t = {.schema = schema, .res = out, .describe = describe};
+struct rpg_parsed {
+  PgQueryProtobufParseResult parsed;
+  PgQuery__ParseResult *tree;
+};
 
+rpg_parsed_t *rpg_sql_parse(const char *sql, rpg_sql_t *out) {
+  memset(out, 0, sizeof *out);
+  tr_t t = {.res = out};
+  rpg_parsed_t *p = calloc(1, sizeof *p);
+  if (p == NULL) {
+    fail(&t, RPG_OOM, "out of memory");
+    return NULL;
+  }
   if (too_long_a_run(sql)) {
     fail(&t, "54001", "an expression of more than %d tokens is not supported",
          MAX_RUN);
-    return false;
+    free(p);
+    return NULL;
   }
-  PgQueryProtobufParseResult parsed = pg_query_parse_protobuf(sql);
-  PgQuery__ParseResult *tree = NULL;
-  if (parsed.error != NULL) {
-    fail(&t, RPG_SYNTAX, "%s", parsed.error->message);
+  p->parsed = pg_query_parse_protobuf(sql);
+  if (p->parsed.error != NULL) {
+    fail(&t, RPG_SYNTAX, "%s", p->parsed.error->message);
   } else {
-    tree = pg_query__parse_result__unpack(NULL, parsed.parse_tree.len,
-                                          (const uint8_t *)parsed.parse_tree.data);
-    if (tree == NULL)
+    p->tree = pg_query__parse_result__unpack(NULL, p->parsed.parse_tree.len,
+                                             (const uint8_t *)p->parsed.parse_tree.data);
+    if (p->tree == NULL)
       fail(&t, RPG_OOM, "out of memory");
   }
+  if (p->tree == NULL) {
+    rpg_sql_parsed_free(p);
+    return NULL;
+  }
+  return p;
+}
 
-  if (tree != NULL && tree->n_stmts > 0) {
-    const PgQuery__Node *stmt = tree->stmts[0]->stmt;
+int rpg_sql_count(const rpg_parsed_t *p) {
+  return (int)p->tree->n_stmts;
+}
+
+void rpg_sql_parsed_free(rpg_parsed_t *p) {
+  if (p == NULL)
+    return;
+  if (p->tree != NULL)
+    pg_query__parse_result__free_unpacked(p->tree, NULL);
+  pg_query_free_protobuf_parse_result(p->parsed);
+  free(p);
+}
+
+static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *schema,
+                         rpg_sql_t *out, bool describe) {
+  memset(out, 0, sizeof *out);
+  tr_t t = {.schema = schema, .res = out, .describe = describe};
+  const PgQuery__ParseResult *tree = p->tree;
+
+  if (at < (int)tree->n_stmts) {
+    const PgQuery__Node *stmt = tree->stmts[at]->stmt;
     switch (stmt->node_case) {
     case PG_QUERY__NODE__NODE_SELECT_STMT:
       tr_select(&t, stmt->select_stmt, out);
@@ -3722,17 +3755,29 @@ static bool translate(const char *sql, const rpg_schema_t *schema,
       out->rayfall = (char *)t.out.data;
       memset(&t.out, 0, sizeof t.out);
     }
-    if (tree->n_stmts > 1)
-      out->next = (size_t)tree->stmts[1]->stmt_location;
+    if ((int)tree->n_stmts > at + 1)
+      out->next = (size_t)tree->stmts[at + 1]->stmt_location;
   }
 
   rpg_buf_free(&t.out);
   scope_free(&t);
   free(t.ctes);
-  if (tree != NULL)
-    pg_query__parse_result__free_unpacked(tree, NULL);
-  pg_query_free_protobuf_parse_result(parsed);
   return !t.failed;
+}
+
+bool rpg_sql_translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *schema,
+                          rpg_sql_t *out) {
+  return translate_at(p, at, schema, out, false);
+}
+
+static bool translate(const char *sql, const rpg_schema_t *schema,
+                      rpg_sql_t *out, bool describe) {
+  rpg_parsed_t *p = rpg_sql_parse(sql, out);
+  if (p == NULL)
+    return false;
+  bool ok = translate_at(p, 0, schema, out, describe);
+  rpg_sql_parsed_free(p);
+  return ok;
 }
 
 bool rpg_sql_translate(const char *sql, const rpg_schema_t *schema,
