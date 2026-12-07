@@ -16,7 +16,19 @@ There are two parts:
 - a service, `rayforce-pg`, that listens for PostgreSQL clients and talks
   to a rayforce server over its IPC.
 
-Work in progress: no version has been released.
+This is a preview, 0.1. It is fit for reading tables and for simple writes,
+a statement at a time: `psql`, drivers and ORMs in autocommit, a BI tool
+that sends SQL. Its main limits:
+
+- There are no transactions. `BEGIN`, `COMMIT` and `ROLLBACK` are errors,
+  and a client must be in autocommit.
+- There is one thread: a statement being run holds every other client until
+  it ends.
+- A CancelRequest is not acted on: a statement that has begun runs to its
+  end.
+
+[Connecting](#connecting) has the setting each tested client needs;
+[What does not work yet](#what-does-not-work-yet) has the rest.
 
 ## Run
 
@@ -55,7 +67,38 @@ without them it travels as it is. The database name is not looked at.
 
 Every global table of the rayforce server is a table of the schema
 `public`. A name written without quotes matches a table or column of any
-case when exactly one does. The service reports itself as PostgreSQL 17.0.
+case when exactly one does; a column of a result is named as the table has
+it, so an alias is the name to count on. The service reports itself as
+PostgreSQL 17.0, and its time zone as UTC.
+
+## Connecting
+
+Each of these is tested in CI, but Metabase, whose statements are replayed.
+The settings are those of the tests in `test/drivers/`.
+
+| Client | What it needs |
+| --- | --- |
+| `psql` 15 to 19 | nothing |
+| psycopg 3 | `autocommit=True` |
+| SQLAlchemy 2, over psycopg 3 | `isolation_level="AUTOCOMMIT"`, `connect_args={"autocommit": True}` and `use_native_hstore=False` |
+| Django, over psycopg 3 | autocommit, which is its default; `USE_TZ = False`, `TIME_ZONE = "UTC"`, `"DISABLE_SERVER_SIDE_CURSORS": True`; models with `managed = False`, and no migrations |
+| pgjdbc 42.7 | nothing: it is in autocommit by default |
+| pgx 5 | nothing |
+| node-postgres 8 | nothing |
+| Prisma 6 | models written by hand in `schema.prisma`, and no migrations |
+| Npgsql 9 | `Server Compatibility Mode=NoTypeLoading` |
+| Metabase 0.65 | nothing to connect; see below for what it cannot do |
+
+An ORM works over tables made by plain DDL: what it would create by itself
+has keys and `NOT NULL`, which are refused, and a migration runs in a
+transaction.
+
+Without `-c` and `-k` the service declines TLS. A client that then goes on
+in the clear connects, as libpq and pgjdbc do by default
+(`sslmode=prefer`); one that insists on TLS does not. The driver tests of
+pgx, node-postgres, Prisma and Npgsql run with `sslmode=disable` (Npgsql:
+`SSL Mode=Disable`). With a certificate, `psql` is tested with
+`sslmode=verify-ca`.
 
 ## What works
 
@@ -65,43 +108,57 @@ Each of these is run by a test.
   statements, parameters and results in text or binary, rows fetched a few
   at a time.
 - `SELECT` with `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `DISTINCT`,
-  `LIMIT` and `OFFSET`; `count`, `sum`, `avg`, `min`, `max` and
-  `count(DISTINCT x)`.
+  `LIMIT` and `OFFSET`, either without the other; `count`, `sum`, `avg`,
+  `min`, `max` and `count(DISTINCT x)`.
 - `JOIN`, `LEFT`, `RIGHT` and `FULL JOIN` on an equality of columns, and two
   tables in `FROM` joined by `WHERE`; a subquery in `FROM`; `WITH`;
-  `UNION ALL` of columns of the same types.
+  `UNION ALL` of columns of the same types, sorted and cut as one.
 - Comparison and arithmetic, `%`, `||`, `AND`, `OR`, `NOT`, `LIKE`, `ILIKE`,
-  `IN (...)`, `BETWEEN`, `IS NULL`, `IS TRUE`, `CASE`, `CAST`, `coalesce`,
-  `nullif`; `~` with a pattern of literal text, `.` and `.*`, or several
-  such apart by `|`.
+  `IN (...)`, `= ANY (ARRAY[...])`, `BETWEEN`, `IS NULL`, `IS TRUE`, `CASE`,
+  `CAST`, `coalesce`, `nullif`.
+- `~` and `!~` with a pattern of literal text, `.` and `.*`, anchored by `^`
+  and `$` or not; or several such apart by `|`, as `'^A|OG$'` and
+  `'^(a|b)$'`.
 - `upper`, `lower`, `trim`, `substr`, `replace`, `octet_length`, `abs`,
-  `floor`, `ceil`, `round`, `sqrt`; `format()` with `%s`.
-- `CREATE TABLE` of columns and their types, `DROP TABLE`, `INSERT ...
-  VALUES` of constants and parameters, `UPDATE`, `DELETE`; `RETURNING` on
-  each of the three.
-- `SHOW`, `current_setting()`, `DEALLOCATE`; a `SET` that changes nothing:
-  of `application_name`, of a setting to the value it has, of an isolation
-  level.
+  `floor`, `ceil`, `round`, `sqrt`; `format()` of text, with `%s` and `%%`.
+- `CREATE TABLE` of columns and their types, with `IF NOT EXISTS`; `DROP
+  TABLE`, with `IF EXISTS`; `INSERT ... VALUES` of constants and
+  parameters; `UPDATE`; `DELETE`.
+- `RETURNING` on each of the three: an `INSERT` returns the rows as it wrote
+  them, an `UPDATE` as they are after it, a `DELETE` as they were.
+- `SHOW`, `current_setting()`, `DEALLOCATE`; a `SET` or `RESET` that
+  changes nothing: of `application_name`, of a setting to the value it has,
+  of an isolation level, any.
+- `version()`, `current_database()`, `current_schema()`, `CURRENT_CATALOG`
+  and `CURRENT_SCHEMA`: the database is `rayforce`, the schema `public`.
+  `has_table_privilege()` and its kin are true, for nothing is withheld
+  from one who has connected; `obj_description()` and `col_description()`
+  are NULL, for nothing has a comment.
 - The catalog: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_type`,
-  `pg_am`, `pg_database`, `pg_tables`, `pg_settings`, and
-  `tables`, `columns` and `schemata` of `information_schema`. A dozen more
-  of `pg_catalog` are there and always empty, for what rayforce has none
-  of: constraints, indexes, triggers and the like.
-- `psql`: `\dt`, `\dn`, `\d table`, `\du`, `\df` and the `+` of the first
-  three, and what `psql` 15 to 19 each send for these and for `\l`, kept in
-  `test/psql/`.
-- Drivers, in CI: psycopg 3 (with `autocommit=True`), pgjdbc, pgx,
-  node-postgres and Npgsql (with `Server Compatibility Mode=NoTypeLoading`).
-  Of pgjdbc's metadata: `getTables`, `getColumns`, `getSchemas`,
-  `getCatalogs`, `getTableTypes`, `getTypeInfo`, and the lists of keys and
-  indexes, which are empty.
-- ORMs, in CI, each in autocommit and over tables made by plain DDL:
-  SQLAlchemy, Django and Prisma. What one of them does in a transaction of
-  its own (`bulk_create`, `createMany`, `updateMany`, `atomic()`) is
-  refused.
-- Metabase connects, lists the tables and runs SQL; it reads the columns of
-  a table inside `BEGIN READ ONLY`, so its query builder has none to offer.
-  What it sends is kept in `test/clients/`.
+  `pg_am`, `pg_database`, `pg_roles`, `pg_tables`, `pg_settings`, and
+  `tables`, `columns` and `schemata` of `information_schema`. Some twenty
+  more are there and always empty, for what rayforce has none of:
+  constraints, indexes, triggers, views and the like.
+- `psql`: `\d`, `\dt`, `\dn`, `\l`, `\d table`, `\df`, and `\d+`, `\dt+`
+  and `\d+ table`, as `psql` 15 to 19 each send them; `\du` as 16 to 19
+  do. What they send is kept in `test/psql/` and replayed.
+- Drivers: psycopg 3, pgjdbc, pgx, node-postgres and Npgsql, each with
+  parameters, prepared statements and the types below; the pools of
+  node-postgres and Npgsql. Of pgjdbc's metadata: `getTables`,
+  `getColumns`, `getSchemas`, `getCatalogs`, `getTableTypes`,
+  `getTypeInfo`, and the lists of keys and indexes, which are empty.
+- ORMs: SQLAlchemy, Django and Prisma read, filter, group, insert, update
+  and delete objects one at a time; Prisma's `create`, `update` and
+  `delete` read the row back by `RETURNING`. Refused is what one of them
+  does in a transaction of its own or with a subquery: SQLAlchemy's
+  `create_all` and its inspector's `get_columns`; Django's `bulk_create`,
+  `atomic()` and the `delete()` of a queryset; Prisma's `createMany`,
+  `updateMany` and a `$transaction` of more than one query.
+- Metabase connects, lists the tables and runs SQL. It reads the columns of
+  a table inside `BEGIN READ ONLY`, which is an error, so it learns of
+  none and its query builder has none to offer. What it sends is kept in
+  `test/clients/` and replayed, the statements of that transaction outside
+  one.
 
 Types:
 
@@ -134,33 +191,41 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
 `0A000`, naming the construct.
 
 - There are no transactions: `BEGIN`, `COMMIT` and `ROLLBACK` are errors. A
-  driver that opens a transaction by itself must be set to autocommit
-  (psycopg: `autocommit=True`; pgjdbc is so by default).
+  driver that opens a transaction by itself must be set to autocommit; see
+  [Connecting](#connecting).
 - No window functions.
 - No subquery in an expression (`IN (SELECT ...)`, `EXISTS`, a scalar
   subquery), but over a table of the catalog that is always empty.
 - No `UNION` but `UNION ALL`, no `INTERSECT` or `EXCEPT`, no `CROSS JOIN`,
   `NATURAL JOIN` or `JOIN ... USING`, no `WITH RECURSIVE`, `LATERAL`,
-  `DISTINCT ON` or `FOR UPDATE`. A join needs an equality between columns of its sides, and
-  an outer join no other condition between them. `FROM` takes two items at
-  most; more are joined with `JOIN`.
-- `ORDER BY` an expression that is not in the select list, and `NULLS
-  FIRST` and `NULLS LAST` where they change the order, are refused.
+  `DISTINCT ON` or `FOR UPDATE`. A join needs an equality between columns
+  of its sides, and an outer join no other condition between them. `FROM`
+  takes two items at most; more are joined with `JOIN`.
+- A statement reads the catalog or the tables of rayforce, not both.
+- `ORDER BY` takes what is in the select list, a column of the table when
+  the query is neither grouped nor `DISTINCT`, and a group key or an
+  aggregate of a grouped one; any other expression is refused. So are
+  `NULLS FIRST` and `NULLS LAST` where they change the order.
 - No `INSERT ... SELECT`, `ON CONFLICT`, `UPDATE ... FROM` or
   `DELETE ... USING`. `INSERT` takes constants, not expressions, and
   returns columns, not expressions; an `UPDATE` with `RETURNING` may not
   set a column its `WHERE` names.
-- `CREATE TABLE` takes no constraint, default, or temporary table; nothing
-  but a table is created or dropped.
+- `CREATE TABLE` takes no constraint, default, or temporary table, and
+  names of ASCII letters, digits and `_` alone; nothing but a table is
+  created or dropped.
 - No `COPY`, no `LISTEN` and `NOTIFY`, no `SET` that would change
   something.
 - Functions other than those above are refused, `length()` among them.
-  `LIKE` and `~` take a constant pattern.
+  `substr` takes a constant to start from, and a count. `format()` takes
+  `%s` alone, of text.
+- `LIKE` and `~` take a pattern that is a constant or a parameter. There is
+  no `~*`, and a regular expression has no brackets, classes or
+  repetition but `.*`.
 - One process, one thread: a statement being run holds every client until
-  it ends, and a CancelRequest is not acted on. At most 256 clients at once.
+  it ends, and a CancelRequest is not acted on. At most 256 clients at
+  once; one more is hung up on.
 - An expression nested more than 400 deep, or of more than 3000 tokens
   with no comma between them, is refused with SQLSTATE `54001`.
-- ORMs are not tested.
 
 ## Where it differs from PostgreSQL
 
@@ -169,7 +234,8 @@ mistake; `test/diff/divergent.sql` has a statement for each:
 
 - NULL is a value like another: it equals itself, is less than any other,
   sorts first and is counted by `count(x)`.
-- An empty string is NULL. `bool` has no NULL.
+- An empty string is NULL. `bool` has no NULL: an `INSERT` that gives a
+  `bool` column a NULL, or leaves the column out, is refused.
 - The uuid of all zeros is a uuid's NULL: NULL is stored as it, and that
   uuid is refused as a constant (SQLSTATE `22003`), as the least value of
   each integer type is.
@@ -221,6 +287,7 @@ and `coverage` on Linux.
 | `test/diff/` | statements that answer as PostgreSQL does, and those known not to |
 | `test/drivers/` | the driver tests |
 | `test/psql/` | what each version of `psql` asks of the catalog |
+| `test/clients/` | what other clients ask to begin with: Metabase |
 | `test/fuzz/` | the fuzzing targets |
 
 ## License
