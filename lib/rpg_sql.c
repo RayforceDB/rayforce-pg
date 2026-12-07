@@ -919,7 +919,9 @@ static void tr_param(tr_t *t, const PgQuery__ParamRef *p, int8_t type) {
 static void tr_null(tr_t *t, int8_t type) {
   const char *null = type == RAY_I64         ? "0Nl"
                      : type == RAY_I32       ? "0Ni"
+                     : type == RAY_I16       ? "0Nh"
                      : type == RAY_F64       ? "0Nf"
+                     : type == RAY_F32       ? "0Ne"
                      : type == RAY_DATE      ? "0Nd"
                      : type == RAY_TIME      ? "0Nt"
                      : type == RAY_TIMESTAMP ? "0Np"
@@ -3332,7 +3334,23 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
         ;
       else if (col->type == RAY_GUID && (text = string_value(v)) != NULL)
         emit_string(t, text); /* the vector is cast as a whole */
-      else
+      else if (is_int(col->type) && v->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+               v->a_const->val_case == PG_QUERY__A__CONST__VAL_FVAL &&
+               !is_whole(v->a_const->fval->fval)) {
+        /* a fraction is rounded as a cast rounds it, to the even neighbour
+         * from one half; the vector's cast would cut it off */
+        double d = rint(strtod(v->a_const->fval->fval, NULL));
+        double max = col->type == RAY_I16 ? INT16_MAX : col->type == RAY_I32 ? INT32_MAX
+                                                                           : 0x1p63;
+        char whole[32];
+        snprintf(whole, sizeof whole, "%.0f", d);
+        if (!(fabs(d) <= max) || (col->type == RAY_I64 && fabs(d) >= max))
+          fail(t, RPG_OUT_OF_RANGE, "value \"%s\" is out of range for type %s",
+               v->a_const->fval->fval,
+               col->type == RAY_I16 ? "smallint" : col->type == RAY_I32 ? "integer" : "bigint");
+        else
+          emit(t, whole);
+      } else
         tr_expr(t, v, col->type);
     }
     emit(t, "])");
