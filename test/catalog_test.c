@@ -156,6 +156,14 @@ int main(void) {
   expect("SELECT relname FROM pg_class WHERE relname ~ '$' ORDER BY 1",
          "Trades\nnotes\n");
   expect("SELECT relname FROM pg_class WHERE relname ~ '^$'", "");
+  /* A UNION with a table that is always empty; what a client asks of
+   * privileges and comments. */
+  expect("SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' UNION "
+         "SELECT viewname FROM pg_views UNION SELECT matviewname FROM pg_matviews ORDER BY 1",
+         "ERROR 0A000 a set operation");
+  expect("SELECT t.name FROM (SELECT viewname AS name FROM pg_views UNION SELECT tablename "
+         "FROM pg_tables WHERE schemaname = 'public') t ORDER BY 1",
+         "Trades\nnotes\n");
   expect("SELECT udt_schema, column_default IS NULL, is_identity, is_generated "
          "FROM information_schema.columns LIMIT 1",
          "pg_catalog|t|NO|NEVER\n");

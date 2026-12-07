@@ -441,6 +441,15 @@ int main(void) {
      "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"public\"})",
      "current_catalog,current_schema");
   bad("SELECT current_user", "0A000", "SQLValueFunction");
+  /* UNION ALL: the rows of both, sorted and cut as one. */
+  ok("SELECT sym, qty FROM trades WHERE ok UNION ALL SELECT sym, qty FROM trades "
+     "ORDER BY qty DESC, 1 LIMIT 3",
+     "(select {from: (union-all (select {from: Trades _c0: Sym _c1: Qty where: Ok}) "
+     "(select {from: Trades _c0: Sym _c1: Qty})) desc: _c1 asc: _c0 take: 3})",
+     "Sym,Qty");
+  bad("SELECT sym FROM trades UNION ALL SELECT qty FROM trades", "42804", "column 1");
+  bad("SELECT sym FROM trades UNION ALL SELECT sym, qty FROM trades", "42601", "same number");
+  bad("SELECT sym FROM trades UNION SELECT sym FROM trades", "0A000", "a set operation");
   bad("DROP TABLE nope", "42P01", "table \"nope\" does not exist");
   bad("DROP INDEX i", "0A000", "anything but a table");
   bad("INSERT INTO dup VALUES (1, 2, 3)", "42601", "more expressions");

@@ -2530,9 +2530,69 @@ static const PgQuery__Node *group_item(tr_t *t, const PgQuery__SelectStmt *s,
 
 /* A query, written to the output; its columns are _c0, _c1, ... and `o`
  * tells their names and types. Its FROM is a scope of its own. */
+/* LIMIT and OFFSET, as the take: of a select. */
+static void tr_limit(tr_t *t, const PgQuery__SelectStmt *s) {
+  int32_t count = 0, offset = 0;
+  bool limited = s->limit_count != NULL;
+  if (s->limit_offset != NULL && limit_of(t, s->limit_offset, "OFFSET", &offset) && !limited)
+    count = INT32_MAX; /* OFFSET alone: every row behind it */
+  if ((limited && limit_of(t, s->limit_count, "LIMIT", &count)) || (!limited && offset > 0)) {
+    char take[48];
+    if (offset > 0)
+      snprintf(take, sizeof take, " take: [%d %d]", offset, count);
+    else
+      snprintf(take, sizeof take, " take: %d", count);
+    emit(t, take);
+  }
+}
+
 static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
   if (query_empty(t, s) && tr_empty(t, s, o))
     return;
+  /* A UNION with a side that has no rows is its other side, each row once
+   * unless it is UNION ALL; its columns are named by the left. */
+  if (s->op == PG_QUERY__SET_OPERATION__SETOP_UNION && s->n_sort_clause == 0 &&
+      s->limit_count == NULL && s->limit_offset == NULL &&
+      query_empty(t, s->larg) != query_empty(t, s->rarg)) {
+    bool left = query_empty(t, s->rarg);
+    emit(t, s->all ? "" : "(distinct ");
+    tr_query(t, left ? s->larg : s->rarg, o);
+    emit(t, s->all ? "" : ")");
+    outs_t named = {0};
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    bool told = left || t->failed || (tr_empty(t, s->larg, &named) && named.n == o->n);
+    rpg_buf_t unused = swap_out(t, saved);
+    rpg_buf_free(&unused);
+    if (!told)
+      unsupported(t, "a set operation");
+    for (int i = 0; i < named.n && told && !left && !t->failed; i++) {
+      char *name = o->names[i];
+      o->names[i] = named.names[i];
+      named.names[i] = name;
+    }
+    outs_free(&named);
+    return;
+  }
+  /* UNION ALL: the rows of one side, then of the other, column by column
+   * of one type; sorted and cut by the names and places of its outputs. */
+  if (s->op == PG_QUERY__SET_OPERATION__SETOP_UNION && s->all) {
+    outs_t right = {0};
+    emit(t, "(select {from: (union-all ");
+    tr_query(t, s->larg, o);
+    emit(t, " ");
+    tr_query(t, s->rarg, &right);
+    emit(t, ")");
+    if (!t->failed && right.n != o->n)
+      fail(t, RPG_SYNTAX, "each UNION query must have the same number of columns");
+    for (int i = 0; i < o->n && !t->failed; i++)
+      if (o->types[i] != right.types[i])
+        fail(t, "42804", "UNION types of column %d cannot be matched", i + 1);
+    outs_free(&right);
+    tr_sort(t, s, o, false, true);
+    tr_limit(t, s);
+    emit(t, "})");
+    return;
+  }
   bool distinct = s->n_distinct_clause > 0;
   const char *refused =
       distinct && s->distinct_clause[0]->node_case != PG_QUERY__NODE__NODE__NOT_SET
@@ -2611,18 +2671,7 @@ static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
   tr_sort(t, s, o, !grouped && !distinct, distinct);
   t->grp = NULL;
 
-  int32_t count = 0, offset = 0;
-  bool limited = s->limit_count != NULL;
-  if (s->limit_offset != NULL && limit_of(t, s->limit_offset, "OFFSET", &offset) && !limited)
-    count = INT32_MAX; /* OFFSET alone: every row behind it */
-  if ((limited && limit_of(t, s->limit_count, "LIMIT", &count)) || (!limited && offset > 0)) {
-    char take[48];
-    if (offset > 0)
-      snprintf(take, sizeof take, " take: [%d %d]", offset, count);
-    else
-      snprintf(take, sizeof take, " take: %d", count);
-    emit(t, take);
-  }
+  tr_limit(t, s);
   sort = swap_out(t, query);
 
   if (distinct)
