@@ -1386,6 +1386,10 @@ static void tr_const(tr_t *t, const PgQuery__AConst *c, int8_t hint) {
       emit(t, s);
       break;
     }
+    if (!isfinite(strtod(s, NULL))) {
+      fail(t, RPG_OUT_OF_RANGE, "\"%s\" is out of range for type double precision", s);
+      break;
+    }
     snprintf(num, sizeof num, "%.17g", strtod(s, NULL));
     emit(t, num);
     if (num[strcspn(num, ".en")] == '\0')

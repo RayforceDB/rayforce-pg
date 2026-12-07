@@ -529,6 +529,7 @@ int main(void) {
   bad("INSERT INTO dup VALUES (9223372036854775808, 1)", "22003", "bigint");
   bad("INSERT INTO dup VALUES (-9223372036854775808, 1)", "22003", "bigint");
   bad("INSERT INTO trades (px, ok) VALUES (1e999, true)", "22003", "double precision");
+  bad("SELECT 1e400", "22003", "double precision");
   /* A fraction for a column of whole numbers is rounded as a cast rounds. */
   does("INSERT INTO narrow (h, i) VALUES (2.5, 3.5), (-2.5, 2.6)",
        "(do (insert 'narrow (list (as 'I16 [2 -2]) (as 'I32 [4 3]) (as 'F32 [0Nl 0Nl]) "
