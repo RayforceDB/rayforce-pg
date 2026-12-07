@@ -639,6 +639,7 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
                         strcmp(fn, "substring") == 0))
       return fn[0] == 'r' ? RAY_F64 : RAY_STR;
     if (agg == NULL && (strcmp(fn, "format_type") == 0 || strcmp(fn, "replace") == 0 ||
+                        strcmp(fn, "format") == 0 ||
                         strcmp(fn, "current_setting") == 0 ||
                         strcmp(fn, "array_to_string") == 0))
       return RAY_STR;
@@ -1149,6 +1150,53 @@ static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
     tr_convert(t, c->arg, to);
 }
 
+/* format('template', text...): the template's literal text and, at each
+ * %s, the next argument, joined. */
+static void tr_format(tr_t *t, const PgQuery__FuncCall *f) {
+  const char *tpl = uncast(f->args[0])->a_const->sval->sval;
+  rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+  size_t arg = 1;
+  int pieces = 0;
+  for (const char *p = tpl; *p != '\0' && !t->failed;) {
+    emit(t, pieces++ ? " " : "");
+    if (p[0] == '%' && p[1] == 's') {
+      const PgQuery__Node *a = arg < f->n_args ? f->args[arg] : NULL;
+      if (a == NULL || !(is_text(type_of(t, a)) || is_string_const(uncast(a))))
+        unsupported(t, "format() of a value that is not text");
+      else
+        tr_expr(t, a, RAY_STR);
+      emit(t, pieces > 1 ? ")" : "");
+      arg++;
+      p += 2;
+      continue;
+    }
+    rpg_buf_t lit = {0};
+    for (; *p != '\0' && !(p[0] == '%' && p[1] == 's'); p++) {
+      if (p[0] == '%' && p[1] != '%') {
+        unsupported(t, "format() with anything but %s");
+        break;
+      }
+      p += p[0] == '%';
+      rpg_put_bytes(&lit, p, 1);
+    }
+    rpg_put_bytes(&lit, "", 1);
+    if (lit.oom)
+      fail(t, RPG_OOM, "out of memory");
+    else
+      emit_string(t, (char *)lit.data);
+    rpg_buf_free(&lit);
+    emit(t, pieces > 1 ? ")" : "");
+  }
+  if (arg != f->n_args && !t->failed)
+    unsupported(t, "format() with more values than its template takes");
+  rpg_buf_t body = swap_out(t, saved);
+  for (int i = 1; i < pieces; i++)
+    emit(t, "(concat ");
+  if (pieces == 0)
+    emit(t, "\"\"");
+  emit_buf(t, &body);
+}
+
 /* A call of a function that is no aggregate. */
 static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   const char *name = func_name(f);
@@ -1192,6 +1240,10 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   if (arg == RAY_LIST && f->n_args == 2 &&
       (strcmp(name, "array_length") == 0 || strcmp(name, "array_to_string") == 0)) {
     emit(t, name[6] == 'l' ? "0Ni" : "\"\"");
+    return;
+  }
+  if (strcmp(name, "format") == 0 && f->n_args >= 1 && is_string_const(uncast(f->args[0]))) {
+    tr_format(t, f);
     return;
   }
   for (size_t i = 0; i < sizeof session / sizeof *session; i++) {

@@ -450,6 +450,14 @@ int main(void) {
   bad("SELECT sym FROM trades UNION ALL SELECT qty FROM trades", "42804", "column 1");
   bad("SELECT sym FROM trades UNION ALL SELECT sym, qty FROM trades", "42601", "same number");
   bad("SELECT sym FROM trades UNION SELECT sym FROM trades", "0A000", "a set operation");
+  /* format() with %s alone; a regular expression of alternatives. */
+  ok("SELECT format('%s', sym), format('<%s|%s>%%', sym, 'x') FROM trades",
+     "(select {from: Trades _c0: Sym _c1: (concat (concat (concat (concat \"<\" Sym) \"|\") "
+     "\"x\") \">%\")})",
+     "format,format");
+  bad("SELECT format('%I', sym) FROM trades", "0A000", "anything but %s");
+  bad("SELECT format('%s', qty) FROM trades", "0A000", "not text");
+  bad("SELECT format('%s', sym, sym) FROM trades", "0A000", "more values");
   bad("DROP TABLE nope", "42P01", "table \"nope\" does not exist");
   bad("DROP INDEX i", "0A000", "anything but a table");
   bad("INSERT INTO dup VALUES (1, 2, 3)", "42601", "more expressions");
