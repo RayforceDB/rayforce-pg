@@ -3141,7 +3141,7 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
 
   /* The name may be held by what is no table, a function of rayforce's
    * among them, and is then not to be taken from it. */
-  EMIT(t, "(if (in '", name, " (key (env 0))) (raise \"\\\"", name,
+  EMIT(t, "(if (in '", name, " (key (env 0))) (raise \"[42710] \\\"", name,
        "\\\" is already a name in rayforce, and not of a table\") ");
   EMIT(t, "(do (set ", name, " (table [");
   for (size_t i = 0; i < c->n_table_elts && !t->failed; i++)

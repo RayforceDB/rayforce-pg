@@ -269,6 +269,16 @@ static void fatal(client_t *c, const char *sqlstate, const char *msg) {
 static void put_ray_error(client_t *c, ray_t *err) {
   char msg[512];
   const char *text = ray_err_msg(err);
+  /* An error the translation itself raises names its SQLSTATE first, in
+   * brackets: it is PostgreSQL's error, and told as one. */
+  if (text != NULL && text[0] == '[' && strlen(text) > 8 && text[6] == ']' && text[7] == ' ') {
+    char state[6];
+    memcpy(state, text + 1, 5);
+    state[5] = '\0';
+    rpg_put_error(&c->out, "ERROR", state, text + 8);
+    ray_error_free(err);
+    return;
+  }
   snprintf(msg, sizeof msg, "%s%s%s", ray_err_code(err), text ? ": " : "",
            text ? text : "");
   /* An error of input and output may be the connection to rayforce gone:
