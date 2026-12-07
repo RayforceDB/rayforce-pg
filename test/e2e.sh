@@ -27,8 +27,8 @@ PGPASSWORD=secret psql "$conn" -X -At -P null=NULL <"$dir/e2e.sql" >"$out" 2>&1 
 diff -u "$dir/e2e.out" "$out"
 
 # What each version of psql asks of the catalog for \d and its kin, whichever
-# version is installed here.
-for f in "$dir"/psql/*.sql; do
+# version is installed here; and what other clients ask to begin with.
+for f in "$dir"/psql/*.sql "$dir"/clients/*.sql; do
   grep -v '^#' "$f" | while IFS= read -r sql; do
     PGPASSWORD=secret psql "$conn" -X -At -c "$sql" >"$out" 2>&1 || {
       echo "e2e: $(basename "$f"): $sql" >&2
