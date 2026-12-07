@@ -1034,6 +1034,12 @@ static void accept_client(int lfd) {
       c = &clients[i];
   int on = 1;
   if (c == NULL || fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
+    rpg_buf_t b = {0};
+    if (c == NULL)
+      rpg_put_error(&b, "FATAL", "53300", "sorry, too many clients already");
+    if (b.len > 0 && !b.oom)
+      (void)send(fd, b.data, b.len, 0); /* told, if it can be */
+    rpg_buf_free(&b);
     close(fd);
     return;
   }

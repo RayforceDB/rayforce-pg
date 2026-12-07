@@ -1,6 +1,7 @@
 """The service where things go wrong around it, and with more than one client.
    service_test.py RAYFORCE RAYFORCE_PG"""
 import os
+import resource
 import socket
 import ssl
 import struct
@@ -14,6 +15,9 @@ from pgproto import (SYNC, answer, bind, code, connect, describe, execute, fails
                      query, read, startup)
 
 rayforce, rayforce_pg = sys.argv[1], sys.argv[2]
+# Room for as many sockets as the service has clients, here and in it.
+resource.setrlimit(resource.RLIMIT_NOFILE, (1024, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+
 here = os.path.dirname(os.path.abspath(__file__))
 ray_port = 20000 + os.getpid() % 20000
 pg_port, tls_port = ray_port + 1, ray_port + 2
@@ -275,6 +279,14 @@ try:
     listening(ray_port)
     alive()
     assert service.poll() is None
+
+    # One client more than there is room for is told so, and room returns.
+    socks = [raw() for _ in range(256)]
+    k, body = read(raw())
+    assert k == b"E" and code(body) == "53300", (k, body)
+    for sock in socks:
+        sock.close()
+    alive()
 
     # Asked to end, the service lets its clients go and ends well.
     sock = connect(pg_port, b"secret")
