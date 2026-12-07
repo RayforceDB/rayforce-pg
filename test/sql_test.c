@@ -35,11 +35,14 @@ static const rpg_column_t trades_cols[] = {
     {"Ts", RAY_TIMESTAMP}, {"Tm", RAY_TIME}, {"Ok", RAY_BOOL}};
 static const rpg_column_t dup_cols[] = {{"Ab", RAY_I64}, {"AB", RAY_I64}};
 static const rpg_column_t blob_cols[] = {{"id", RAY_I64}, {"b", RAY_LIST}};
+static const rpg_column_t narrow_cols[] = {
+    {"h", RAY_I16}, {"i", RAY_I32}, {"e", RAY_F32}, {"u", RAY_GUID}};
 static const rpg_table_t tables[] = {
     {"Trades", trades_cols, 7, NULL, false},
     {"dup", dup_cols, 2, NULL, false},
-    {"blobs", blob_cols, 2, NULL, false}};
-static const rpg_schema_t schema = {tables, 3};
+    {"blobs", blob_cols, 2, NULL, false},
+    {"narrow", narrow_cols, 4, NULL, false}};
+static const rpg_schema_t schema = {tables, 4};
 
 static int failures;
 
@@ -155,7 +158,9 @@ int main(void) {
       "(set Trades (table [Sym Qty Px Day Ts Tm Ok] (list (as 'SYM [\"a\" \"b\"]) "
       "[10 20] [1.5 2.5] [2026.07.10 2026.07.11] [2026.07.10D09:30:00.000000000 "
       "2026.07.11D00:00:00.000000000] [09:30:00.000 10:00:00.000] [true false])))"
-      "(set dup (table [Ab AB] (list [10 30] [1 2])))");
+      "(set dup (table [Ab AB] (list [10 30] [1 2])))"
+      "(set narrow (table [h i e u] (list (as 'I16 [1]) (as 'I32 [1]) (as 'F32 [1.5]) "
+      "(as 'GUID [\"e49a3eb4-5a61-488a-a195-b430d0cce14c\"]))))");
   if (rt == NULL || t == NULL || RAY_IS_ERR(t)) {
     fprintf(stderr, "sql: no test table\n");
     return 1;
@@ -304,6 +309,12 @@ int main(void) {
   bad("SELECT day::text FROM trades", "0A000", "this conversion");
   bad("SELECT sym || qty FROM trades", "0A000", "not text");
   bad("SELECT ok IS UNKNOWN FROM trades", "0A000", "IS UNKNOWN");
+  ok("SELECT h FROM narrow WHERE u IN ('e49a3eb4-5a61-488a-a195-b430d0cce14c', "
+     "'00000000-0000-0000-0000-000000000001') AND u NOT IN ('00000000-0000-0000-0000-000000000002')",
+     "(select {from: narrow _c0: h where: (and (in u (as 'GUID "
+     "[\"e49a3eb4-5a61-488a-a195-b430d0cce14c\" \"00000000-0000-0000-0000-000000000001\"])) "
+     "(not (in u (as 'GUID [\"00000000-0000-0000-0000-000000000002\"]))))})",
+     "h");
   bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
       "a subquery in an expression");
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
