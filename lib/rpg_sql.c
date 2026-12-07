@@ -275,8 +275,10 @@ static const char *string_of(const PgQuery__Node *n) {
 static bool ref_names(const PgQuery__ColumnRef *c, const char **q,
                       const char **name) {
   *name = c->n_fields ? string_of(c->fields[c->n_fields - 1]) : NULL;
-  *q = c->n_fields == 2 ? string_of(c->fields[0]) : NULL;
-  return *name != NULL && c->n_fields <= 2 && (c->n_fields == 1 || *q != NULL);
+  /* schema.table.col is read as table.col: a table is in FROM once by a name */
+  *q = c->n_fields >= 2 ? string_of(c->fields[c->n_fields - 2]) : NULL;
+  return *name != NULL && c->n_fields <= 3 && (c->n_fields == 1 || *q != NULL) &&
+         (c->n_fields < 3 || string_of(c->fields[0]) != NULL);
 }
 
 static bool column_of(tr_t *t, const PgQuery__ColumnRef *c, col_t *out) {
@@ -293,6 +295,14 @@ static bool column_of(tr_t *t, const PgQuery__ColumnRef *c, col_t *out) {
   default:
     return true;
   }
+}
+
+/* What is under the casts of a value whose place says its type: a value
+ * of INSERT, a pattern of LIKE, a count of LIMIT. A driver writes $1::int. */
+static const PgQuery__Node *uncast(const PgQuery__Node *n) {
+  while (n->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
+    n = n->type_cast->arg;
+  return n;
 }
 
 static bool is_int(int8_t type) {
@@ -897,8 +907,8 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   switch (e->kind) {
   case PG_QUERY__A__EXPR__KIND__AEXPR_LIKE:
   case PG_QUERY__A__EXPR__KIND__AEXPR_ILIKE:
-    if (!is_string_const(e->rexpr) &&
-        e->rexpr->node_case != PG_QUERY__NODE__NODE_PARAM_REF) {
+    if (!is_string_const(uncast(e->rexpr)) &&
+        uncast(e->rexpr)->node_case != PG_QUERY__NODE__NODE_PARAM_REF) {
       unsupported(t, "LIKE with a pattern that is not a constant");
       return;
     }
@@ -910,46 +920,50 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
     emit(t, any ? "(lower " : "");
     tr_expr(t, e->lexpr, RAY_STR);
     emit(t, any ? ") (lower " : " ");
-    if (is_string_const(e->rexpr))
-      tr_like_pattern(t, e->rexpr->a_const->sval->sval);
+    if (is_string_const(uncast(e->rexpr)))
+      tr_like_pattern(t, uncast(e->rexpr)->a_const->sval->sval);
     else
-      tr_param(t, e->rexpr->param_ref, RAY_STR);
+      tr_param(t, uncast(e->rexpr)->param_ref, RAY_STR);
     emit(t, any ? ")" : "");
     emit(t, negated ? "))" : ")");
     return;
   }
 
+  case PG_QUERY__A__EXPR__KIND__AEXPR_OP_ANY: /* x = ANY (ARRAY[...]) is x IN (...) */
   case PG_QUERY__A__EXPR__KIND__AEXPR_IN: {
-    if (e->rexpr->node_case != PG_QUERY__NODE__NODE_LIST) {
-      unsupported(t, "this IN form");
+    bool any = e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_OP_ANY;
+    if (any ? e->rexpr->node_case != PG_QUERY__NODE__NODE_A_ARRAY_EXPR || strcmp(op, "=") != 0
+            : e->rexpr->node_case != PG_QUERY__NODE__NODE_LIST) {
+      unsupported(t, any ? "this ANY form" : "this IN form");
       return;
     }
-    const PgQuery__List *l = e->rexpr->list;
+    PgQuery__Node **items = any ? e->rexpr->a_array_expr->elements : e->rexpr->list->items;
+    size_t n_items = any ? e->rexpr->a_array_expr->n_elements : e->rexpr->list->n_items;
     /* Constants of one kind make a vector to look in; anything else is
      * compared one by one. */
-    bool vector = l->n_items > 0;
-    for (size_t i = 0; i < l->n_items && vector; i++)
-      vector = l->items[i]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
-               !l->items[i]->a_const->isnull &&
-               l->items[i]->a_const->val_case == l->items[0]->a_const->val_case;
+    bool vector = n_items > 0;
+    for (size_t i = 0; i < n_items && vector; i++)
+      vector = items[i]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+               !items[i]->a_const->isnull &&
+               items[i]->a_const->val_case == items[0]->a_const->val_case;
     if ((x = capture(t, e->lexpr, 0)) == NULL)
       return;
     /* A vector of uuids is cast as a whole from its strings. */
-    bool guids = vector && lt == RAY_GUID && is_string_const(l->items[0]);
+    bool guids = vector && lt == RAY_GUID && is_string_const(items[0]);
     emit(t, negated ? "(not " : "");
     emit(t, vector ? "(in " : "(or");
     if (vector)
       EMIT(t, x, guids ? " (as 'GUID [" : " [");
-    for (size_t i = 0; i < l->n_items && !t->failed; i++) {
+    for (size_t i = 0; i < n_items && !t->failed; i++) {
       if (guids) {
         emit(t, i ? " " : "");
-        emit_string(t, l->items[i]->a_const->sval->sval);
+        emit_string(t, items[i]->a_const->sval->sval);
       } else if (vector) {
         emit(t, i ? " " : "");
-        tr_expr(t, l->items[i], lt);
+        tr_expr(t, items[i], lt);
       } else {
         EMIT(t, " (== ", x, " ");
-        tr_expr(t, l->items[i], lt);
+        tr_expr(t, items[i], lt);
         emit(t, ")");
       }
     }
@@ -1868,6 +1882,7 @@ static void tr_sort(tr_t *t, const PgQuery__SelectStmt *s, const outs_t *o,
 /* LIMIT or OFFSET as a non-negative integer constant. */
 static bool limit_of(tr_t *t, const PgQuery__Node *n, const char *what,
                      int32_t *out) {
+  n = uncast(n);
   if (n->node_case == PG_QUERY__NODE__NODE_PARAM_REF && t->describe) {
     rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
     tr_param(t, n->param_ref, RAY_I64);
@@ -1875,6 +1890,12 @@ static bool limit_of(tr_t *t, const PgQuery__Node *n, const char *what,
     rpg_buf_free(&unused);
     *out = 1;
     return !t->failed;
+  }
+  /* a parameter's value comes as a string of its digits */
+  const char *s = is_string_const(n) ? n->a_const->sval->sval : NULL;
+  if (s != NULL && *s != '\0' && strlen(s) < 10 && s[strspn(s, "0123456789")] == '\0') {
+    *out = atoi(s);
+    return true;
   }
   if (n->node_case != PG_QUERY__NODE__NODE_A_CONST ||
       n->a_const->val_case != PG_QUERY__A__CONST__VAL_IVAL ||
@@ -2888,11 +2909,9 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
                               ? "INSERT has more expressions than target columns"
                               : "INSERT has more target columns than expressions");
     for (size_t i = 0; i < row->n_items && !t->failed; i++) {
-      const PgQuery__Node *v = row->items[i];
+      const PgQuery__Node *v = uncast(row->items[i]);
       if (v->node_case != PG_QUERY__NODE__NODE_A_CONST &&
-          v->node_case != PG_QUERY__NODE__NODE_PARAM_REF &&
-          !(v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST &&
-            is_string_const(v->type_cast->arg)))
+          v->node_case != PG_QUERY__NODE__NODE_PARAM_REF)
         unsupported(t, "INSERT of a value that is not a constant");
     }
   }
@@ -2906,7 +2925,7 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
     }
     EMIT(t, " (as ", type_symbol(col->type), " [");
     for (size_t r = 0; r < nrows && !t->failed; r++) {
-      const PgQuery__Node *v = sel->values_lists[r]->list->items[source[c]];
+      const PgQuery__Node *v = uncast(sel->values_lists[r]->list->items[source[c]]);
       const char *text;
       bool null = v->node_case == PG_QUERY__NODE__NODE_A_CONST && v->a_const->isnull;
       emit(t, r ? " " : "");
@@ -2925,8 +2944,6 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
         ;
       else if (col->type == RAY_GUID && (text = string_value(v)) != NULL)
         emit_string(t, text); /* the vector is cast as a whole */
-      else if (v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
-        tr_literal(t, v->type_cast->arg->a_const->sval->sval, col->type);
       else
         tr_expr(t, v, col->type);
     }
