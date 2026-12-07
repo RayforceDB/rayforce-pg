@@ -58,7 +58,6 @@
 #include <unistd.h>
 
 #define MAX_CLIENTS 256 /* the core serves at most 256 IPC connections */
-#define LOGIN_SECONDS 60 /* a client has this long to log in, as PostgreSQL */
 
 enum { ST_STARTUP, ST_PASSWORD, ST_READY };
 
@@ -237,6 +236,7 @@ static void drop_portals(client_t *c) {
 }
 
 static SSL_CTX *tls; /* NULL: TLS is not offered */
+static long login_seconds = 60; /* a client has this long to log in, as PostgreSQL */
 
 static void client_close(client_t *c) {
   if (c->ssl != NULL) {
@@ -1049,14 +1049,17 @@ static bool split_addr(const char *arg, const char *default_host, char *host,
 int main(int argc, char **argv) {
   const char *listen_arg = "127.0.0.1:5432";
   const char *cert = NULL, *key = NULL;
+  char *end;
   int opt;
-  while ((opt = getopt(argc, argv, "l:c:k:")) != -1) {
+  while ((opt = getopt(argc, argv, "l:c:k:t:")) != -1) {
     if (opt == 'l')
       listen_arg = optarg;
     else if (opt == 'c')
       cert = optarg;
     else if (opt == 'k')
       key = optarg;
+    else if (opt == 't' && (login_seconds = strtol(optarg, &end, 10)) > 0 && *end == '\0')
+      ;
     else
       argc = 0;
   }
@@ -1067,9 +1070,10 @@ int main(int argc, char **argv) {
                   &listen_port) ||
       !split_addr(argv[optind], "127.0.0.1", ray_host, sizeof ray_host, &port)) {
     fprintf(stderr,
-            "usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [HOST:]PORT\n"
+            "usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT\n"
             "  -l [HOST:]PORT  listen for PostgreSQL clients (default 127.0.0.1:5432)\n"
             "  -c CERT -k KEY  offer TLS with this certificate chain and key (PEM)\n"
+            "  -t SECONDS      how long a client has to log in (default 60)\n"
             "  [HOST:]PORT     the rayforce server (default host 127.0.0.1)\n");
     return 2;
   }
@@ -1145,7 +1149,7 @@ int main(int argc, char **argv) {
     time_t now = time(NULL);
     for (int i = 0; i < MAX_CLIENTS; i++)
       if (clients[i].fd >= 0 && clients[i].state != ST_READY &&
-          now - clients[i].since > LOGIN_SECONDS)
+          now - clients[i].since > login_seconds)
         client_close(&clients[i]);
     if (fds[0].revents & POLLIN)
       accept_client(lfd);
