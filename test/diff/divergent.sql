@@ -14,8 +14,8 @@ SELECT k FROM edge ORDER BY i2 DESC, k
 # An empty string is NULL.
 SELECT '' IS NULL, octet_length('')
 INSERT INTO edge (k, s) VALUES (30, ''); SELECT k, s IS NULL FROM edge WHERE k = 30
-# bool and uuid have no NULL.
-INSERT INTO ids VALUES (9, NULL, true)
+# bool has no NULL. The uuid of all zeros is a uuid's NULL, and is refused.
+INSERT INTO ids VALUES (9, '00000000-0000-0000-0000-000000000000', true)
 INSERT INTO ids (k, u) VALUES (9, 'e49a3eb4-5a61-488a-a195-b430d0cce14d')
 # Integers do not overflow into an error: int2 wraps, int4 widens, int8
 # runs into NULL.
