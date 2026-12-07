@@ -3077,6 +3077,15 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
     unsupported(t, refused);
     return;
   }
+  /* Tables are made in public, and nowhere else. */
+  const char *in = c->relation->schemaname;
+  if (in != NULL && *in != '\0' && strcmp(in, "public") != 0) {
+    if (strcmp(in, "pg_catalog") == 0 || strcmp(in, "information_schema") == 0)
+      fail(t, "42501", "permission denied for schema %s", in);
+    else
+      fail(t, "3F000", "schema \"%s\" does not exist", in);
+    return;
+  }
   strcpy(stmt->tag, "CREATE TABLE");
   stmt->kind = RPG_DONE;
   stmt->ddl = true;

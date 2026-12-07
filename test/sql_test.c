@@ -400,6 +400,10 @@ int main(void) {
        "(as 'F64 []) (as 'TIMESTAMP []) (as 'B8 [])))) 0))",
        "CREATE TABLE");
   does("CREATE TABLE IF NOT EXISTS \"Trades\" (a int)", "0", "CREATE TABLE");
+  /* Tables are made in public alone. */
+  bad("CREATE TABLE foo.bar (a int)", "3F000", "foo");
+  bad("CREATE TABLE pg_catalog.zz (a int)", "42501", "pg_catalog");
+  does("CREATE TABLE IF NOT EXISTS public.\"Trades\" (a int)", "0", "CREATE TABLE");
   does("DROP TABLE IF EXISTS trades, nope", "(do (del Trades) 0)", "DROP TABLE");
   does("INSERT INTO dup VALUES (1, 2), (-3, NULL)",
        "(do (insert 'dup (list (as 'I64 [1 -3]) (as 'I64 [2 0Nl]))) 0)",
