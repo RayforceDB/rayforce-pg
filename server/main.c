@@ -57,7 +57,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define RPG_VERSION "0.1.1"
+#define RPG_VERSION "0.1.2"
 #define MAX_CLIENTS 256 /* the core serves at most 256 IPC connections */
 
 enum { ST_STARTUP, ST_PASSWORD, ST_READY };

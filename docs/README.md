@@ -4,7 +4,7 @@ rayforce-pg answers PostgreSQL clients in front of a
 [RayforceDB](https://github.com/RayforceDB/rayforce) server: it reads their
 SQL, translates it to Rayfall and sends back what rayforce answers. The
 [README](../README.md) at the root lists what there is; these pages explain
-it and show examples. They describe version 0.1.1.
+it and show examples. They describe version 0.1.2.
 
 Every example here was run against the service, or is taken from a test of
 the repository.

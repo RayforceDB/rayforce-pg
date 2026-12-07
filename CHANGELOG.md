@@ -4,6 +4,10 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+## **`0.1.2`**
+
+What writing the documentation found.
+
 ### Bug fixes
 
 - **A timestamp out of range is refused as one** (SQLSTATE `22008`). It
@@ -20,6 +24,9 @@ All notable changes to rayforce-pg are documented in this file.
 - **This changelog begins**, and the documentation moves into `docs/`.
   Every pull request adds its entry here under **Unreleased**, or carries
   the `skip-changelog` label.
+
+2026-12-07 | **[🔗 GitHub](https://github.com/RayforceDB/rayforce-pg/releases/tag/v0.1.2)**
+
 
 ## **`0.1.1`**
 
