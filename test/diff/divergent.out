@@ -1,0 +1,93 @@
+-- SELECT k FROM edge WHERE i2 = i2 ORDER BY k
+1
+2
+3
+4
+5
+6
+7
+8
+-- SELECT k FROM edge WHERE i2 < 0 ORDER BY k
+2
+5
+6
+7
+8
+-- SELECT k FROM edge WHERE d < '1970-01-01' ORDER BY k
+2
+6
+7
+8
+-- SELECT count(i2), count(s), count(*) FROM edge
+8|8|8
+-- SELECT k FROM edge WHERE i2 <> 1 ORDER BY k
+1
+2
+3
+5
+6
+7
+8
+-- SELECT a.k, b.k FROM edge a JOIN edge b ON a.i2 = b.i2 AND a.k < b.k WHERE a.k > 5 ORDER BY 1, 2
+6|7
+6|8
+7|8
+-- SELECT k FROM edge ORDER BY i2, k
+6
+7
+8
+2
+5
+3
+4
+1
+-- SELECT k FROM edge ORDER BY i2 DESC, k
+1
+4
+3
+5
+2
+6
+7
+8
+-- SELECT '' IS NULL, octet_length('')
+t|NULL
+-- INSERT INTO edge (k, s) VALUES (30, ''); SELECT k, s IS NULL FROM edge WHERE k = 30
+INSERT 0 1
+30|t
+-- INSERT INTO ids VALUES (9, NULL, true)
+ERROR:  column "u" cannot hold a NULL
+-- INSERT INTO ids (k, u) VALUES (9, 'e49a3eb4-5a61-488a-a195-b430d0cce14d')
+ERROR:  column "b" cannot hold a NULL
+-- SELECT i2 + i2, i4 + 1, i8 + 1 FROM edge WHERE k = 1
+-2|2147483648|NULL
+-- INSERT INTO edge (k, i2) VALUES (20, -32768)
+ERROR:  value "-32768" is out of range for type smallint
+-- INSERT INTO edge (k, i4) VALUES (20, -2147483648)
+ERROR:  value "-2147483648" is out of range for type integer
+-- INSERT INTO edge (k, i8) VALUES (20, -9223372036854775808)
+ERROR:  value "-9223372036854775808" is out of range for type bigint
+-- SELECT k, 1 / i4, f8 / 0 FROM edge WHERE k = 3
+3|NULL|NULL
+-- SELECT 0.1 + 0.2, 1.10, 10 / 4.0
+0.30000000000000004|1.1|2.5
+-- SELECT avg(i2) FROM edge WHERE k < 6
+0
+-- INSERT INTO edge (k, t) VALUES (20, '00:00:00.000001')
+ERROR:  a time more precise than a millisecond is not supported
+-- INSERT INTO edge (k, ts) VALUES (20, '1600-01-01 00:00:00')
+ERROR:  parse: parse: timestamp year out of representable range at byte 198
+-- INSERT INTO edge (k, ts) VALUES (20, '9999-12-31 00:00:00')
+ERROR:  parse: parse: timestamp year out of representable range at byte 198
+-- INSERT INTO edge (k, d) VALUES (20, '0044-03-15 BC')
+ERROR:  invalid input syntax for type date: "0044-03-15 BC"
+-- INSERT INTO edge (k, f8) VALUES (20, 'NaN')
+ERROR:  NaN or Infinity is not supported
+-- SELECT 'Infinity'::float8
+ERROR:  NaN or Infinity is not supported
+-- SELECT upper(s), lower('ЮНИКОД Abc') FROM edge WHERE k = 8
+юникод ✓ 日本|ЮНИКОД abc
+-- BEGIN
+ERROR:  a transaction is not supported
+-- SELECT count(*) FROM edge WHERE k = 20
+0

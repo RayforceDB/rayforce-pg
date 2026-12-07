@@ -31,8 +31,22 @@ to Rayfall; what rayforce cannot run is refused with SQLSTATE `0A000`.
 - An error from rayforce carries the SQLSTATE nearest its code: `type` is
   `42804`, `domain` `22023`, `name` `42704`, `nyi` `0A000`; a code with no
   near one is `XX000`.
-- The semantics of NULL are rayforce's: an empty string is NULL, NULL equals
-  NULL and sorts first.
+
+Where an answer differs from PostgreSQL's, by rayforce's nature and not by
+mistake; `test/diff/divergent.sql` has a statement for each:
+
+- NULL is a value like another: it equals itself, is less than any other,
+  sorts first and is counted by `count(x)`.
+- An empty string is NULL. `bool` and `uuid` have no NULL.
+- Integers do not overflow into an error: `int2` wraps, `int4` widens to
+  `int8`, `int8` runs into NULL. The least value of each integer type is its
+  NULL, and is refused as a constant.
+- Division by zero is NULL.
+- A number with a decimal point is `float8`: there is no `numeric`.
+- `time` is kept to the millisecond, `timestamp` between the years 1708 and
+  2262, `date` from the year 1; a constant outside these is refused.
+- `NaN` and `Infinity` are refused.
+- `upper()` and `lower()` change the letters of ASCII alone.
 
 ## Build
 
