@@ -271,9 +271,15 @@ try:
     listening(ray_port)
     alive()
     assert service.poll() is None
+
+    # Asked to end, the service lets its clients go and ends well.
+    sock = connect(pg_port, b"secret")
+    service.terminate()
+    assert service.wait(timeout=10) == 0
+    assert closed(sock)
 finally:
     for p in running:
-        p.kill()
+        p.terminate()
     subprocess.run(["rm", "-rf", tmp])
 
 print("service: ok")

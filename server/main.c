@@ -1048,6 +1048,13 @@ static bool split_addr(const char *arg, const char *default_host, char *host,
   return **port != '\0' && *end == '\0' && v >= 1 && v <= 65535;
 }
 
+static volatile sig_atomic_t stopping; /* asked to end: SIGTERM, SIGINT */
+
+static void on_stop(int sig) {
+  (void)sig;
+  stopping = 1;
+}
+
 int main(int argc, char **argv) {
   const char *listen_arg = "127.0.0.1:5432";
   const char *cert = NULL, *key = NULL;
@@ -1097,6 +1104,8 @@ int main(int argc, char **argv) {
   }
 
   signal(SIGPIPE, SIG_IGN);
+  signal(SIGTERM, on_stop);
+  signal(SIGINT, on_stop);
   char *rt_argv[] = {argv[0], "-c", "1", NULL};
   ray_runtime_t *rt = ray_runtime_create(3, rt_argv);
   ray_poll_t *rpoll = ray_poll_create();
@@ -1114,7 +1123,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < MAX_CLIENTS; i++)
     clients[i].fd = -1;
 
-  for (;;) {
+  while (!stopping) {
     struct pollfd fds[MAX_CLIENTS + 1] = {{.fd = lfd, .events = POLLIN}};
     for (int i = 0; i < MAX_CLIENTS; i++) {
       fds[i + 1].fd = clients[i].fd; /* a negative fd is skipped */
@@ -1156,4 +1165,9 @@ int main(int argc, char **argv) {
     if (fds[0].revents & POLLIN)
       accept_client(lfd);
   }
+  for (int i = 0; i < MAX_CLIENTS; i++)
+    if (clients[i].fd >= 0)
+      client_close(&clients[i]);
+  close(lfd);
+  return 0;
 }
