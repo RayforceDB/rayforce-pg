@@ -4,3 +4,4 @@
 *.dylib
 deps/
 build/
+__pycache__/
