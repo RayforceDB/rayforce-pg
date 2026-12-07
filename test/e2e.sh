@@ -18,7 +18,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
 ray_pid=$!
 "$rayforce_pg" -l "$pg_port" -c "$tls/cert.pem" -k "$tls/key.pem" "$ray_port" &
 pg_pid=$!
-trap 'kill $ray_pid $pg_pid 2>/dev/null; rm -rf "$out" "$tls"' EXIT
+trap 'kill $ray_pid $pg_pid 2>/dev/null; wait 2>/dev/null; rm -rf "$out" "$tls"' EXIT
 sleep 1
 
 conn="host=127.0.0.1 port=$pg_port user=test dbname=test sslmode=disable"
