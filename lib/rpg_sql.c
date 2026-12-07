@@ -731,7 +731,11 @@ static bool digits(const char **s, int n, int *out) {
 static bool date_text(const char **s, char *out, size_t cap) {
   int y, m, d;
   if (!digits(s, 4, &y) || *(*s)++ != '-' || !digits(s, 2, &m) ||
-      *(*s)++ != '-' || !digits(s, 2, &d) || m < 1 || m > 12 || d < 1 || d > 31)
+      *(*s)++ != '-' || !digits(s, 2, &d) || m < 1 || m > 12 || d < 1)
+    return false;
+  /* rayforce reads the 31st of February as a day of March */
+  bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+  if (d > (m == 2 ? 28 + leap : 30 + ((m + (m > 7)) & 1)))
     return false;
   snprintf(out, cap, "%04d.%02d.%02d", y, m, d);
   return true;

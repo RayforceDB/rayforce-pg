@@ -293,6 +293,13 @@ int main(void) {
   bad("SELECT sym FROM trades WHERE day = '2026-07-10 +2'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = 'tomorrow'", "22007", "type date");
   bad("SELECT sym FROM trades WHERE day = '2026-13-01'", "22007", "type date");
+  /* A day its month does not have is no day of the next. */
+  bad("SELECT sym FROM trades WHERE day = '2024-02-31'", "22007", "type date");
+  bad("SELECT sym FROM trades WHERE day = '2023-02-29'", "22007", "type date");
+  bad("SELECT sym FROM trades WHERE day = '2026-04-31'", "22007", "type date");
+  bad("SELECT sym FROM trades WHERE ts = '2100-02-29 10:00'", "22007", "timestamp");
+  ok("SELECT sym FROM trades WHERE day = '2024-02-29'",
+     "(select {from: Trades _c0: Sym where: (== Day 2024.02.29)})", "Sym");
   bad("SELECT sym FROM trades WHERE ts = '2026-07-10 25:00'", "22007", "timestamp");
   bad("SELECT sym FROM trades WHERE qty = '1.5'", "22P02", "type integer");
   bad("SELECT sym FROM trades WHERE px = 'x'", "22P02", "double precision");
