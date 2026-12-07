@@ -457,6 +457,22 @@ int main(void) {
   chain(300, NULL);
   chain(1000, "54001");
   chain(100000, "54001");
+  /* As drivers and ORMs write it: a column under its schema and table, a
+   * list as an array, a cast on each value. */
+  ok("SELECT public.trades.sym FROM public.trades WHERE "
+     "public.trades.sym = ANY (ARRAY['a'::VARCHAR, 'b'::VARCHAR])", 
+     "(select {from: Trades _c0: Sym where: (or (== Sym \"a\") (== Sym \"b\"))})", "Sym");
+  ok("SELECT sym FROM trades WHERE qty = ANY (ARRAY[10, 20]) AND sym LIKE 'a%'::VARCHAR "
+     "LIMIT '1'::INTEGER OFFSET 0::INTEGER",
+     "(select {from: Trades _c0: Sym where: (and (in Qty [10 20]) (like Sym \"a*\")) take: 1})",
+     "Sym");
+  does("INSERT INTO dup VALUES (1::BIGINT, '2'::BIGINT)", "(do (insert 'dup (list (as 'I64 [1]) (as 'I64 [2]))) 0)", "INSERT 0 1");
+  bad("SELECT sym FROM trades WHERE qty > ANY (ARRAY[1, 2])", "0A000", "this ANY form");
+  bad("SELECT a.b.c.d FROM trades", "0A000", "this column reference");
+  describes("INSERT INTO trades (sym, qty, ok) VALUES ($1::VARCHAR, $2::BIGINT, $3)",
+            (int8_t[]){RAY_SYM, RAY_I64, RAY_BOOL}, 3, NULL, 0);
+  describes("SELECT sym FROM trades WHERE sym LIKE $1::VARCHAR LIMIT $2::INTEGER",
+            (int8_t[]){RAY_STR, RAY_I64}, 2, (int8_t[]){RAY_SYM}, 1);
   /* A time cut short at its hour: found by fuzzing, which read past it. */
   bad("SELECT sym FROM trades WHERE ts >= '2026-07-10 09'", "22007", "type timestamp");
   bad("SELECT sym FROM trades WHERE tm = '09'", "22007", "type time");
