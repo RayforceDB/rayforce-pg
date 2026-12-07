@@ -3199,6 +3199,52 @@ static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
   stmt->kind = RPG_COUNT;
 }
 
+/* SET and RESET: there is nothing to set, so one is taken when it changes
+ * nothing in what is answered, and refused when it asks for anything else.
+ * A setting is taken to the value it has; these have no say in an answer. */
+static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) {
+  static const char *const idle[] = {"application_name", "extra_float_digits",
+                                     "client_min_messages"};
+  static const char *const also[][2] = {{"client_encoding", "UTF-8"},
+                                        {"client_encoding", "UNICODE"},
+                                        {"DateStyle", "ISO"},
+                                        {"search_path", "public"}};
+  bool reset = v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_RESET ||
+               v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_SET_DEFAULT;
+  bool fine = v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_RESET_ALL;
+  char value[128] = "";
+  if (!reset && !fine && v->kind != PG_QUERY__VARIABLE_SET_KIND__VAR_SET_VALUE) {
+    unsupported(t, "this SET form");
+    return;
+  }
+  for (size_t i = 0; i < sizeof idle / sizeof *idle && !fine; i++)
+    fine = strcasecmp(v->name, idle[i]) == 0;
+  for (size_t i = 0; i < v->n_args && !fine; i++) {
+    const PgQuery__Node *n = uncast(v->args[i]);
+    const PgQuery__AConst *c = n->node_case == PG_QUERY__NODE__NODE_A_CONST ? n->a_const : NULL;
+    size_t len = strlen(value);
+    if (c != NULL && c->val_case == PG_QUERY__A__CONST__VAL_SVAL)
+      snprintf(value + len, sizeof value - len, "%s%s", i ? ", " : "", c->sval->sval);
+    else if (c != NULL && c->val_case == PG_QUERY__A__CONST__VAL_IVAL)
+      snprintf(value + len, sizeof value - len, "%s%d", i ? ", " : "", c->ival->ival);
+    else
+      value[0] = '\0', i = v->n_args;
+  }
+  const char *now = fine ? NULL : setting(v->name);
+  fine = fine || (now != NULL && (reset || strcasecmp(now, value) == 0));
+  for (size_t i = 0; i < sizeof also / sizeof *also && !fine && now != NULL; i++)
+    fine = strcasecmp(v->name, also[i][0]) == 0 && strcasecmp(value, also[i][1]) == 0;
+  if (!fine && now != NULL) {
+    fail(t, RPG_UNSUPPORTED, "%s cannot be set to anything but %s", v->name, now);
+  } else if (!fine) {
+    fail(t, "42704", "unrecognized configuration parameter \"%s\"", v->name);
+  } else {
+    emit(t, "0");
+    strcpy(stmt->tag, v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_SET_VALUE ? "SET" : "RESET");
+    stmt->kind = RPG_DONE;
+  }
+}
+
 /* Whether `sql` has a run of more than MAX_RUN tokens with no comma or
  * semicolon in it. An expression is no deeper than it has tokens, and the
  * parser, which follows one down on the stack as this translator does,
@@ -3297,6 +3343,9 @@ static bool translate(const char *sql, const rpg_schema_t *schema,
       free(types);
       break;
     }
+    case PG_QUERY__NODE__NODE_VARIABLE_SET_STMT:
+      tr_set(&t, stmt->variable_set_stmt, out);
+      break;
     case PG_QUERY__NODE__NODE_TRANSACTION_STMT:
       unsupported(&t, "a transaction");
       break;

@@ -423,6 +423,19 @@ int main(void) {
   bad("CREATE TABLE t2 (a int, UNIQUE (a))", "0A000", "table constraint");
   bad("CREATE TEMP TABLE t2 (a int)", "0A000", "temporary");
   bad("CREATE TABLE \"my table\" (a int)", "0A000", "name \"my table\"");
+  /* SET and RESET are taken where they change nothing in an answer. */
+  does("SET application_name = 'a client'", "0", "SET");
+  does("SET extra_float_digits TO 3", "0", "SET");
+  does("SET client_encoding = 'utf8'", "0", "SET");
+  does("SET DateStyle = ISO, MDY", "0", "SET");
+  does("SET search_path = public", "0", "SET");
+  does("RESET timezone", "0", "RESET");
+  does("RESET ALL", "0", "RESET");
+  bad("SET TIME ZONE 'Europe/Kyiv'", "0A000", "timezone cannot be set to anything but UTC");
+  bad("SET client_encoding = 'LATIN1'", "0A000", "anything but UTF8");
+  bad("SET statement_timeout = 5", "42704", "statement_timeout");
+  bad("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", "0A000",
+      "this SET form");
   bad("DROP TABLE nope", "42P01", "table \"nope\" does not exist");
   bad("DROP INDEX i", "0A000", "anything but a table");
   bad("INSERT INTO dup VALUES (1, 2, 3)", "42601", "more expressions");
