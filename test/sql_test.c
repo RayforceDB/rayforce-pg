@@ -412,6 +412,19 @@ int main(void) {
   bad("INSERT INTO dup SELECT * FROM dup", "0A000", "INSERT ... SELECT");
   bad("INSERT INTO dup VALUES (1, 2) RETURNING *", "0A000", "RETURNING");
   bad("INSERT INTO dup VALUES ('x', 2)", "22P02", "type integer");
+  /* A constant its column cannot keep is refused, where rayforce would cut
+   * it to fit; the least value of an integer type is rayforce's NULL. */
+  bad("INSERT INTO narrow (h) VALUES (32768)", "22003", "\"32768\" is out of range for type smallint");
+  bad("INSERT INTO narrow (h) VALUES (-32768)", "22003", "smallint");
+  bad("INSERT INTO narrow (i) VALUES (2147483648)", "22003", "integer");
+  bad("INSERT INTO narrow (i) VALUES ('-2147483648')", "22003", "integer");
+  bad("INSERT INTO narrow (e) VALUES (1e39)", "22003", "real");
+  bad("INSERT INTO narrow (e) VALUES ('-3.5e38'::real)", "22003", "real");
+  bad("INSERT INTO dup VALUES (9223372036854775808, 1)", "22003", "bigint");
+  bad("INSERT INTO dup VALUES (-9223372036854775808, 1)", "22003", "bigint");
+  bad("INSERT INTO trades (px, ok) VALUES (1e999, true)", "22003", "double precision");
+  bad("UPDATE narrow SET h = 40000", "22003", "smallint");
+  bad("UPDATE narrow SET i = -2147483648 WHERE h = 1", "22003", "integer");
   bad("UPDATE trades SET nope = 1", "42703", "\"nope\"");
   bad("UPDATE trades SET day = qty", "0A000", "this conversion");
   bad("UPDATE trades SET qty = 1 FROM dup", "0A000", "UPDATE ... FROM");

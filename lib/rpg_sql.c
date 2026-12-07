@@ -34,6 +34,9 @@
 #include <protobuf/pg_query.pb-c.h>
 
 #include <ctype.h>
+#include <errno.h>
+#include <float.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +50,7 @@
 #define RPG_AMBIGUOUS "42702"
 #define RPG_OOM "53200"
 #define RPG_BAD_TEXT "22P02"
+#define RPG_OUT_OF_RANGE "22003"
 #define RPG_GROUPING "42803"
 #define RPG_DUP_TABLE "42P07"
 #define RPG_NO_PARAM "42P02"
@@ -2730,6 +2734,48 @@ static void tr_drop(tr_t *t, const PgQuery__DropStmt *d, rpg_sql_t *stmt) {
   emit(t, " 0)");
 }
 
+/* Refuse a constant its column cannot keep, which rayforce would cut to
+ * fit. The least value of an integer type is rayforce's NULL of it. */
+static void check_range(tr_t *t, const rpg_column_t *col, const PgQuery__Node *v) {
+  char num[16];
+  const char *s = NULL;
+  if (v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
+    v = v->type_cast->arg;
+  if (v->node_case != PG_QUERY__NODE__NODE_A_CONST || v->a_const->isnull)
+    return;
+  switch (v->a_const->val_case) {
+  case PG_QUERY__A__CONST__VAL_IVAL:
+    snprintf(num, sizeof num, "%d", v->a_const->ival->ival);
+    s = num;
+    break;
+  case PG_QUERY__A__CONST__VAL_FVAL:
+    s = v->a_const->fval->fval;
+    break;
+  case PG_QUERY__A__CONST__VAL_SVAL:
+    s = v->a_const->sval->sval;
+    break;
+  default:
+    return;
+  }
+  const char *name = NULL;
+  char *end;
+  errno = 0;
+  if (is_float(col->type)) {
+    double d = strtod(s, &end);
+    if (*s != '\0' && *end == '\0' &&
+        (errno == ERANGE ? fabs(d) > 1 : col->type == RAY_F32 && d - d == 0 && fabs(d) > FLT_MAX))
+      name = col->type == RAY_F32 ? "real" : "double precision";
+  } else if (is_int(col->type) && col->type != RAY_U8 && is_whole(s)) {
+    long long n = strtoll(s, &end, 10);
+    long long max = col->type == RAY_I16 ? INT16_MAX : col->type == RAY_I32 ? INT32_MAX
+                                                                           : INT64_MAX;
+    if (errno == ERANGE || n > max || n < -max)
+      name = col->type == RAY_I16 ? "smallint" : col->type == RAY_I32 ? "integer" : "bigint";
+  }
+  if (name != NULL)
+    fail(t, RPG_OUT_OF_RANGE, "value \"%s\" is out of range for type %s", s, name);
+}
+
 /* The text of a string literal, or of one under a cast; NULL for another. */
 static const char *string_value(const PgQuery__Node *n) {
   if (n->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
@@ -2842,6 +2888,8 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
                 : col->type == RAY_TIME      ? "0Nt"
                 : col->type == RAY_TIMESTAMP ? "0Np"
                                              : "0Nl");
+      else if (check_range(t, col, v), t->failed)
+        ;
       else if (col->type == RAY_GUID && (text = string_value(v)) != NULL)
         emit_string(t, text); /* the vector is cast as a whole */
       else if (v->node_case == PG_QUERY__NODE__NODE_TYPE_CAST)
@@ -2912,6 +2960,7 @@ static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
       unsupported(t, "DEFAULT");
     else {
       EMIT(t, t->table->cols[c].name, ": ");
+      check_range(t, &t->table->cols[c], r->val);
       tr_convert(t, r->val, t->table->cols[c].type);
       emit(t, " ");
     }
