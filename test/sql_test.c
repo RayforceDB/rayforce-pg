@@ -295,7 +295,8 @@ int main(void) {
   bad("SELECT sym FROM trades ORDER BY qty NULLS LAST", "0A000", "NULLS LAST");
   bad("SELECT sym FROM trades ORDER BY qty + 1", "0A000", "ORDER BY an expr");
   bad("SELECT DISTINCT sym FROM trades ORDER BY qty", "0A000", "ORDER BY an expr");
-  bad("SELECT sym FROM trades OFFSET 2", "0A000", "OFFSET without LIMIT");
+  ok("SELECT sym FROM trades OFFSET 2", "(select {from: Trades _c0: Sym take: [2 2147483647]})", "Sym");
+  ok("SELECT sym FROM trades OFFSET 0", "(select {from: Trades _c0: Sym})", "Sym");
   bad("SELECT sym FROM trades LIMIT qty", "0A000", "LIMIT takes");
   ok("SELECT 1, 'a' AS s", "(select {from: (table [_] (list [0])) _c0: 1 _c1: \"a\"})",
      "?column?,s");

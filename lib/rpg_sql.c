@@ -2584,10 +2584,10 @@ static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
   t->grp = NULL;
 
   int32_t count = 0, offset = 0;
-  if (s->limit_offset != NULL && limit_of(t, s->limit_offset, "OFFSET", &offset) &&
-      s->limit_count == NULL)
-    unsupported(t, "OFFSET without LIMIT");
-  if (s->limit_count != NULL && limit_of(t, s->limit_count, "LIMIT", &count)) {
+  bool limited = s->limit_count != NULL;
+  if (s->limit_offset != NULL && limit_of(t, s->limit_offset, "OFFSET", &offset) && !limited)
+    count = INT32_MAX; /* OFFSET alone: every row behind it */
+  if ((limited && limit_of(t, s->limit_count, "LIMIT", &count)) || (!limited && offset > 0)) {
     char take[48];
     if (offset > 0)
       snprintf(take, sizeof take, " take: [%d %d]", offset, count);
