@@ -52,9 +52,10 @@ mistake; `test/diff/divergent.sql` has a statement for each:
 
 ```sh
 make test   # unit tests
-make e2e    # psql against the service; needs psql
+make e2e    # psql, and clients written by hand, against the service; needs psql and python3
 make diff    # the same statements against PostgreSQL; needs initdb, postgres, psql
 make drivers # psycopg, pgjdbc and pgx against the service; needs python3, java and go
+make fuzz    # the message reader and the translator under libFuzzer; needs a clang that has it
 ```
 
 Fetches and builds the pinned dependencies into `deps/`: rayforce `v3.5.0` and
