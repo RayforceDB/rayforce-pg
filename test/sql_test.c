@@ -436,6 +436,10 @@ int main(void) {
   bad("SET statement_timeout = 5", "42704", "statement_timeout");
   bad("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", "0A000",
       "this SET form");
+  ok("SELECT current_catalog, current_schema",
+     "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"public\"})",
+     "current_catalog,current_schema");
+  bad("SELECT current_user", "0A000", "SQLValueFunction");
   bad("DROP TABLE nope", "42P01", "table \"nope\" does not exist");
   bad("DROP INDEX i", "0A000", "anything but a table");
   bad("INSERT INTO dup VALUES (1, 2, 3)", "42601", "more expressions");

@@ -513,6 +513,21 @@ static bool is_string_const(const PgQuery__Node *n) {
          n->a_const->val_case == PG_QUERY__A__CONST__VAL_SVAL;
 }
 
+/* CURRENT_CATALOG and CURRENT_SCHEMA, which SQL writes with no brackets:
+ * the name of the session function that answers one, or NULL. */
+static const char *value_function(const PgQuery__Node *n) {
+  if (n->node_case != PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION)
+    return NULL;
+  switch (n->sqlvalue_function->op) {
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_CATALOG:
+    return "current_database";
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_SCHEMA:
+    return "current_schema";
+  default:
+    return NULL;
+  }
+}
+
 /* The rayforce type an expression evaluates to; 0 when it is not known, and
  * for a string literal, whose type PostgreSQL takes from where it stands. */
 static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
@@ -601,6 +616,8 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     }
     return text ? RAY_STR : 0;
   }
+  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
+    return value_function(n) != NULL ? RAY_STR : 0;
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
     const char *agg = agg_name(n);
     const PgQuery__FuncCall *f = n->func_call;
@@ -1544,6 +1561,13 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   }
 
   switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
+    if (value_function(n) == NULL)
+      unsupported(t, node_name(n));
+    for (size_t i = 0; i < sizeof session / sizeof *session && value_function(n) != NULL; i++)
+      if (strcmp(session[i].sql, value_function(n)) == 0)
+        emit(t, session[i].rayfall);
+    break;
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
     const PgQuery__FuncCall *f = n->func_call;
     const char *agg = agg_name(n);
@@ -1752,6 +1776,10 @@ static const char *out_name(tr_t *t, const PgQuery__Node *n) {
   }
   case PG_QUERY__NODE__NODE_FUNC_CALL:
     return func_name(n->func_call);
+  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
+    return n->sqlvalue_function->op == PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_CATALOG
+               ? "current_catalog"
+               : value_function(n) != NULL ? value_function(n) : "?column?";
   case PG_QUERY__NODE__NODE_TYPE_CAST: {
     const PgQuery__TypeName *tn = n->type_cast->type_name;
     name = out_name(t, n->type_cast->arg);
