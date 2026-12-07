@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        cflags: ["-O2", "-O1 -g -fsanitize=address,undefined"]
+        cflags: ["-O2", "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"]
     runs-on: ${{ matrix.os }}
     env:
       CFLAGS: ${{ matrix.cflags }}
