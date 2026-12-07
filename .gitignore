@@ -6,3 +6,5 @@ deps/
 build/
 __pycache__/
 node_modules/
+test/drivers/npgsql/bin/
+test/drivers/npgsql/obj/
