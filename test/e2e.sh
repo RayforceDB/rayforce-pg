@@ -2,6 +2,7 @@
 # End to end: psql -> rayforce-pg -> rayforce.
 #   test/e2e.sh RAYFORCE RAYFORCE_PG
 set -eu
+export LC_MESSAGES=C # psql words its answers by the locale
 
 rayforce=$1
 rayforce_pg=$2
@@ -24,6 +25,18 @@ conn="host=127.0.0.1 port=$pg_port user=test dbname=test sslmode=disable"
 
 PGPASSWORD=secret psql "$conn" -X -At -P null=NULL <"$dir/e2e.sql" >"$out" 2>&1 || true
 diff -u "$dir/e2e.out" "$out"
+
+# What each version of psql asks of the catalog for \d and its kin, whichever
+# version is installed here.
+for f in "$dir"/psql/*.sql; do
+  grep -v '^#' "$f" | while IFS= read -r sql; do
+    PGPASSWORD=secret psql "$conn" -X -At -c "$sql" >"$out" 2>&1 || {
+      echo "e2e: $(basename "$f"): $sql" >&2
+      cat "$out" >&2
+      exit 1
+    }
+  done
+done
 
 if PGPASSWORD=wrong psql "$conn" -X -Atc "SELECT * FROM trades" >"$out" 2>&1; then
   echo "e2e: a wrong password was accepted" >&2
@@ -59,4 +72,4 @@ pad=$(printf '%04000d' 7)
 test "$(head -1 "$out")" = "300|1200000"
 test "$(wc -c <"$out" | tr -d ' ')" = 1200312
 
-echo "e2e: ok"
+echo "e2e: ok ($(psql --version))"
