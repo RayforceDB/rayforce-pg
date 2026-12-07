@@ -55,7 +55,7 @@ static uint8_t *rpg_reserve(rpg_buf_t *b, size_t n) {
     b->data = p;
     b->cap = cap;
   }
-  uint8_t *at = b->data + b->len;
+  uint8_t *at = b->len ? b->data + b->len : b->data; /* nothing is added to NULL */
   b->len += n;
   return at;
 }
