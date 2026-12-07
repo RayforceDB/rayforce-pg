@@ -2,7 +2,7 @@
 # Real drivers: each test/drivers/* program -> rayforce-pg -> rayforce.
 #   test/drivers.sh RAYFORCE RAYFORCE_PG
 # A driver that is not installed is skipped, unless DRIVERS names it:
-# DRIVERS="psycopg sqlalchemy django jdbc pgx" fails when one is missing. JDBC_JAR is the
+# DRIVERS="psycopg sqlalchemy django jdbc node-pg pgx" fails when one is missing. JDBC_JAR is the
 # pgjdbc jar.
 set -eu
 
@@ -52,6 +52,14 @@ if [ -f "${JDBC_JAR:-}" ] && command -v java >/dev/null 2>&1; then
 else
   case " ${DRIVERS:-} " in *" jdbc "*) echo "drivers: java or the pgjdbc jar is missing" >&2; exit 1 ;; esac
   echo "drivers: jdbc skipped"
+fi
+
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  (cd "$dir/drivers/node" && npm ci --silent --no-audit --no-fund && PGSSLMODE=disable node index.js)
+  echo "drivers: node-pg ok"
+else
+  case " ${DRIVERS:-} " in *" node-pg "*) echo "drivers: node is not installed" >&2; exit 1 ;; esac
+  echo "drivers: node-pg skipped"
 fi
 
 if command -v go >/dev/null 2>&1; then
