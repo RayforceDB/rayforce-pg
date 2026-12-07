@@ -2,7 +2,7 @@
 # Real drivers: each test/drivers/* program -> rayforce-pg -> rayforce.
 #   test/drivers.sh RAYFORCE RAYFORCE_PG
 # A driver that is not installed is skipped, unless DRIVERS names it:
-# DRIVERS="psycopg sqlalchemy jdbc pgx" fails when one is missing. JDBC_JAR is the
+# DRIVERS="psycopg sqlalchemy django jdbc pgx" fails when one is missing. JDBC_JAR is the
 # pgjdbc jar.
 set -eu
 
@@ -36,6 +36,14 @@ if "$python" -c "import sqlalchemy, psycopg" 2>/dev/null; then
 else
   case " ${DRIVERS:-} " in *" sqlalchemy "*) echo "drivers: sqlalchemy is not installed" >&2; exit 1 ;; esac
   echo "drivers: sqlalchemy skipped"
+fi
+
+if "$python" -c "import django, psycopg" 2>/dev/null; then
+  "$python" "$dir/drivers/django_test.py"
+  echo "drivers: django ok"
+else
+  case " ${DRIVERS:-} " in *" django "*) echo "drivers: django is not installed" >&2; exit 1 ;; esac
+  echo "drivers: django skipped"
 fi
 
 if [ -f "${JDBC_JAR:-}" ] && command -v java >/dev/null 2>&1; then
