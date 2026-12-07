@@ -14,7 +14,8 @@ psql "host=127.0.0.1 user=me password=secret"
 ```
 
 With `-c cert.pem -k key.pem` the service offers TLS (`sslmode=require`);
-without them the password travels in the clear.
+without them the password travels in the clear. A client that has not
+logged in within a minute is let go (`-t SECONDS` for another limit).
 
 Each client gets its own IPC connection to rayforce, opened with the
 client's password. SQL is parsed by PostgreSQL's own parser and translated
