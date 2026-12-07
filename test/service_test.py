@@ -178,6 +178,25 @@ try:
     assert answer(sock, query(fill))[0] == "C" * 301 + "Z"
     sock.sendall(msg(b"Q", b"SELECT b FROM big\0") * 4)
     sock.close()
+    # One that asks much and does not listen is not answered into memory
+    # without end; when it listens, it has every answer.
+    def rss():
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(service.pid)],
+                             capture_output=True, text=True).stdout
+        return int(out) // 1024
+    sock = connect(pg_port, b"secret")
+    before = rss()
+    sock.sendall(msg(b"Q", b"SELECT b FROM big\0") * 200)
+    time.sleep(2)
+    alive()
+    assert rss() - before < 60, (before, rss())  # 240 MB of answers
+    done = 0
+    while done < 200:
+        k, _ = read(sock)
+        done += k == b"Z"
+    assert answer(sock, query(b"SELECT 1"))[0] == "TDCZ"
+    sock.close()
+
     sock = connect(pg_port, b"secret")
     sock.sendall(msg(b"Q", b"SELECT b FROM big\0")[:9])
     sock.close()

@@ -931,9 +931,18 @@ static void on_msg(client_t *c, const rpg_msg_t *m) {
 }
 
 /* Handle every whole message in the input buffer. */
+/* A client with this much unsent is read no further until it has taken
+ * it: one that asks and does not listen would have the answers kept for
+ * it without end. */
+#define HELD_BYTES ((size_t)1 << 20)
+
+static bool held(const client_t *c) {
+  return c->out.len - c->sent > HELD_BYTES;
+}
+
 static void client_process(client_t *c) {
   size_t off = 0;
-  while (!c->closing) {
+  while (!c->closing && !held(c)) {
     size_t used = 0;
     int rc;
     if (c->state == ST_STARTUP) {
@@ -1021,7 +1030,7 @@ static bool client_read(client_t *c) {
       rpg_put_bytes(&c->in, chunk, (size_t)n);
       client_process(c);
     }
-  } while (n > 0 && c->ssl != NULL && !c->closing);
+  } while (n > 0 && c->ssl != NULL && !c->closing && !held(c));
   return !c->in.oom && !c->out.oom;
 }
 
@@ -1192,7 +1201,8 @@ int main(int argc, char **argv) {
       fds[i + 1].events =
           clients[i].want != 0
               ? clients[i].want
-              : (short)(POLLIN | (clients[i].sent < clients[i].out.len ? POLLOUT : 0));
+              : (short)((clients[i].closing || held(&clients[i]) ? 0 : POLLIN) |
+                        (clients[i].sent < clients[i].out.len ? POLLOUT : 0));
     }
     /* While a client has yet to log in, wake to see whether its time is up. */
     bool waiting = false;
@@ -1208,14 +1218,30 @@ int main(int argc, char **argv) {
       client_t *c = &clients[i];
       if (c->fd < 0 || fds[i + 1].revents == 0)
         continue;
-      bool alive = true;
+      bool alive = true, was_held = held(c);
       /* under TLS a read may be what waited for the socket to take bytes */
-      if (fds[i + 1].revents & (POLLIN | (c->ssl != NULL ? POLLOUT : 0)))
+      if (!was_held && !c->closing &&
+          (fds[i + 1].revents & (POLLIN | (c->ssl != NULL ? POLLOUT : 0))))
         alive = client_read(c);
       else if (fds[i + 1].revents & (POLLERR | POLLHUP))
         alive = false;
       if (alive)
         alive = client_write(c);
+      /* It has taken what was held: on with what it sent meanwhile, which
+       * is here or, under TLS, where poll does not see it. */
+      while (alive && !c->closing && !held(c)) {
+        size_t before = c->in.len;
+        if (before > 0)
+          client_process(c);
+        bool more = c->in.len != before;
+        if (c->ssl != NULL && c->state != ST_STARTUP && SSL_pending(c->ssl) > 0) {
+          alive = client_read(c);
+          more = true;
+        }
+        if (!more)
+          break;
+        alive = alive && client_write(c);
+      }
       if (!alive)
         client_close(c);
     }
