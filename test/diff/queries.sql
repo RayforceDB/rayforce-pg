@@ -64,6 +64,16 @@ SELECT x.sym, s.name, x.total FROM (SELECT sym, sum(qty) AS total FROM trades GR
 SELECT max(n) FROM (SELECT sym, count(*) AS n FROM trades GROUP BY sym) c
 WITH big AS (SELECT id, sym FROM trades WHERE qty >= 100), named AS (SELECT big.id, s.name FROM big JOIN syms s ON s.sym = big.sym) SELECT * FROM named ORDER BY id
 WITH x AS (SELECT sym FROM syms WHERE lot > 8) SELECT a.sym, b.sym FROM x a JOIN x b ON a.sym = b.sym ORDER BY 1
+# A query over a query, with its columns in another order, or made anew.
+SELECT t.b, t.a FROM (SELECT sym AS a, qty AS b FROM trades) t ORDER BY 1, 2
+SELECT 1 AS one, t.b + 1 AS c, t.a FROM (SELECT sym AS a, qty AS b FROM trades) t ORDER BY 2, 3
+WITH x AS (SELECT sym AS a, qty AS b FROM trades) SELECT b, a, b FROM x ORDER BY 1, 2
+SELECT u.c, u.a FROM (SELECT t.b AS c, t.a FROM (SELECT sym AS a, qty AS b FROM trades) t) u ORDER BY 1, 2
+SELECT DISTINCT t.b, t.a FROM (SELECT sym AS a, ok AS b FROM trades) t ORDER BY 1, 2
+SELECT t.n, t.a FROM (SELECT sym AS a, count(*) AS n FROM trades GROUP BY sym) t ORDER BY 2
+SELECT count(*), t.b FROM (SELECT sym AS a, ok AS b FROM trades) t GROUP BY t.b ORDER BY 2
+WITH x AS (SELECT sym AS a, qty AS b FROM trades) SELECT s.lot, x.b, x.a FROM x JOIN syms s ON s.sym = x.a ORDER BY 2, 3
+SELECT qty AS id, id AS qty FROM trades ORDER BY 2
 # Statements that change the data; each is followed by a look at the result.
 CREATE TABLE t (a int, b text, c float8, d date, e bigint)
 INSERT INTO t VALUES (1, 'x', 1.5, '2026-01-02', 10), (2, 'y', 2.5, '2026-01-03', 20), (3, 'z', 3.5, '2026-01-04', 30)

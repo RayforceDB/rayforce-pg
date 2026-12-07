@@ -355,15 +355,15 @@ int main(void) {
      "Sym,Px");
   ok("SELECT s.q + 1, s.* FROM (SELECT qty AS q, sym FROM trades WHERE ok) s "
      "WHERE q > 5 ORDER BY sym",
-     "(select {from: (select {from: Trades _c0: Qty _c1: Sym where: Ok}) _c0: (+ "
-     "_c0 1) _c1: _c0 _c2: _c1 where: (> _c0 5) asc: _c2})",
+     "(select {from: (xcol (select {from: Trades _c0: Qty _c1: Sym where: Ok}) [_s0 _s1]) "
+     "_c0: (+ _s0 1) _c1: _s0 _c2: _s1 where: (> _s0 5) asc: _c2})",
      "?column?,q,Sym");
   ok("WITH big AS (SELECT sym, sum(qty) AS total FROM trades GROUP BY sym) "
      "SELECT t.sym, big.total FROM trades t JOIN big ON big.sym = t.sym",
      "(select {from: (inner-join [_j1_0] (select {from: Trades _j1_0: Sym _s2_0: "
      "Sym _s2_1: Qty _s2_2: Px _s2_3: Day _s2_4: Ts _s2_5: Tm _s2_6: Ok}) (select "
-     "{from: (select {from: (select {from: Trades by: {_g0: Sym} _a0: (sum "
-     "Qty)}) _c0: _g0 _c1: _a0}) _j1_0: _c0 _s3_0: _c0 _s3_1: _c1})) _c0: _s2_0 "
+     "{from: (xcol (select {from: (select {from: Trades by: {_g0: Sym} _a0: (sum "
+     "Qty)}) _c0: _g0 _c1: _a0}) [_s0 _s1]) _j1_0: _s0 _s3_0: _s0 _s3_1: _s1})) _c0: _s2_0 "
      "_c1: _s3_1})",
      "Sym,total");
   does("CREATE TABLE t2 (a int, b text, c float8, d timestamp, e bool)",
