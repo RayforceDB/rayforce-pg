@@ -263,8 +263,7 @@ PostgreSQL's reaches from 4713 BC to the year 294276:
 ```sql
 SELECT '1600-01-01 00:00:00'::timestamp;
 -- PostgreSQL:   1600-01-01 00:00:00
--- rayforce-pg:  ERROR 42601: parse: parse: timestamp year out of
---               representable range at byte 72
+-- rayforce-pg:  ERROR 22008: timestamp out of range: "1600-01-01 00:00:00"
 ```
 
 A `date` before the year 1 is refused:

@@ -249,7 +249,9 @@ Where an answer differs from PostgreSQL's, by rayforce's nature and not by
 mistake; `test/diff/divergent.sql` has a statement for each:
 
 - NULL is a value like another: it equals itself, is less than any other,
-  sorts first and is counted by `count(x)`. `sum()` of no rows, or of
+  sorts first and is counted by `count(x)`. So `v IN (10, NULL)` finds the
+  rows where `v` is NULL, `NOT (v > 0)` holds for them, and `NULL || 'x'`
+  is `x`. `sum()` of no rows, or of
   NULLs alone, is 0.
 - An empty string is NULL. `bool` has no NULL: an `INSERT` that gives a
   `bool` column a NULL, or leaves the column out, is refused.

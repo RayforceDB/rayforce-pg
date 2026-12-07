@@ -78,8 +78,8 @@ and a message. The message is passed on with the code before it, and the
 SQLSTATE is the one nearest the code:
 
 ```
-=> CREATE TABLE count (a int);
-ERROR:  22023: domain: "count" is already a name in rayforce, and not of a table
+=> SELECT abs("Sym") FROM "Trades";
+ERROR:  42804: type: abs: expects a numeric argument, got sym
 ```
 
 | rayforce code | SQLSTATE | PostgreSQL's name for it |
@@ -102,13 +102,15 @@ ERROR:  22023: domain: "count" is already a name in rayforce, and not of a table
 The mapping is `rpg_error_sqlstate` in `lib/rpg_types.c`.
 
 The translator checks what it can beforehand, so few statements get as
-far as an error of rayforce. Two that do:
+far as an error of rayforce. One check can only be made there, when the
+statement runs: `CREATE TABLE` under a name rayforce holds for something
+that is no table. The translated statement raises it itself, and it is
+told as PostgreSQL's error and not as rayforce's:
 
-- `CREATE TABLE` under a name rayforce holds for something that is no
-  table: `22023`, as above.
-- A `timestamp` constant outside what rayforce keeps: `42601` `parse:
-  parse: timestamp year out of representable range`. The SQLSTATE says
-  syntax error, for it is rayforce's parser that refuses the constant.
+```
+=> CREATE TABLE count (a int);
+ERROR:  42710: "count" is already a name in rayforce, and not of a table
+```
 
 ## Errors of the result
 

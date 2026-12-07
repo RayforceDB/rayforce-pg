@@ -719,9 +719,8 @@ Rules:
 - A name rayforce already holds for something that is no table is
   refused, so that the table does not take the name from it. The
   functions of Rayfall are such names: `count`, `type`, `sum` and the
-  like. It is rayforce that finds this out when it runs the statement,
-  so the error is one of its own: `22023` domain: "count" is already a
-  name in rayforce, and not of a table.
+  like. It is found out in rayforce, when the statement runs: `42710`
+  "count" is already a name in rayforce, and not of a table.
 - No constraint and no default: `PRIMARY KEY`, `NOT NULL`, `UNIQUE`,
   `REFERENCES`, `CHECK`, `DEFAULT`, identity and generated columns are
   each `0A000`.

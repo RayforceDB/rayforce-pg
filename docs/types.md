@@ -170,7 +170,7 @@ where rayforce by itself would cut it to fit or take it for a null.
 | `double precision` | -1.7976931348623157e308 | 1.7976931348623157e308 | `22003` |
 | `date` | `0001-01-01` | `9999-12-31` | `22007` |
 | `time` | `00:00:00` | `23:59:59.999` | `22007` |
-| `timestamp` | `1707-09-23` | `2292-04-10` | `42601`, from rayforce |
+| `timestamp` | `1707-09-23` | `2292-04-10` | `22008` |
 | `uuid` | any but `00000000-0000-0000-0000-000000000000` | | `22003` |
 
 Notes:
@@ -188,9 +188,6 @@ Notes:
 - A `timestamp` is kept as nanoseconds from 2000-01-01, which reach some
   292 years either way. `'1707-09-23 00:00:00'` and `'2292-04-10
   00:00:00'` are taken; a day before the one and a day after the other
-  are not. It is rayforce that refuses them, when it reads the
-  translated statement, so the error is its own, and its SQLSTATE that of
-  a syntax error: `42601` parse: parse: timestamp year out of
-  representable range at byte 72.
+  are not: `22008` timestamp out of range.
 - A timestamp may be written with `T` or a space between its date and its
   time, and with a time zone behind it, which is set aside.

@@ -4,6 +4,17 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+### Bug fixes
+
+- **A timestamp out of range is refused as one** (SQLSTATE `22008`). It
+  reached rayforce's parser and came back as a syntax error, `42601`.
+- **There is no year 0**: `'0000-06-01'::date` was taken and shown as
+  `0001-06-01 BC`; it is refused (`22007`).
+- **`CREATE TABLE` under a name rayforce holds** is refused with `42710`
+  and the plain message, not `22023` and the `domain:` of the Rayfall
+  that refuses it.
+- **`SHOW` is tagged `SHOW`**, not `SHOW 1`.
+
 ### Notes
 
 - **This changelog begins**, and the documentation moves into `docs/`.
