@@ -286,6 +286,7 @@ static int64_t login(client_t *c, const char *password) {
   rpg_put_param_status(&c->out, "client_encoding", "UTF8");
   rpg_put_param_status(&c->out, "DateStyle", "ISO, MDY");
   rpg_put_param_status(&c->out, "integer_datetimes", "on");
+  rpg_put_param_status(&c->out, "TimeZone", "UTC");
   rpg_put_param_status(&c->out, "standard_conforming_strings", "on");
   rpg_put_backend_key(&c->out, (int32_t)(c - clients), 0);
   rpg_put_ready(&c->out, 'I');

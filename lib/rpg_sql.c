@@ -438,6 +438,7 @@ const rpg_setting_t rpg_settings[] = {
     /* every statement is its own transaction */
     {"transaction_isolation", "read committed"},
     {"default_transaction_isolation", "read committed"},
+    {"TimeZone", "UTC"}, /* there is no type with a time zone */
 };
 const int rpg_nsettings = sizeof rpg_settings / sizeof *rpg_settings;
 
