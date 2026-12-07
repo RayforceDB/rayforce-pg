@@ -647,7 +647,10 @@ static bool date_text(const char **s, char *out, size_t cap) {
 static bool time_text(const char **s, int frac, char *out, size_t cap) {
   int h, m, sec = 0;
   char f[10] = "000000000";
-  if (!digits(s, 2, &h) || *(*s)++ != ':' || !digits(s, 2, &m) || h > 23 || m > 59)
+  if (!digits(s, 2, &h) || **s != ':') /* which may be the end: not passed */
+    return false;
+  (*s)++;
+  if (!digits(s, 2, &m) || h > 23 || m > 59)
     return false;
   if (**s == ':') {
     (*s)++;
