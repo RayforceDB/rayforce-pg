@@ -870,6 +870,8 @@ static void on_msg(client_t *c, const rpg_msg_t *m) {
   } else if (c->state == ST_READY && m->type == 'Q' && text != NULL) {
     drop_portals(c);
     on_query(c, text);
+  } else if (c->state == ST_PASSWORD) {
+    fatal(c, "08P01", "a password was expected");
   } else {
     char msg[64];
     snprintf(msg, sizeof msg, "message '%c' is not supported", m->type);
