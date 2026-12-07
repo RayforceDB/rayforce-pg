@@ -403,6 +403,8 @@ static const struct {
     {"pg_table_is_visible", 1, RAY_BOOL, "true"},
     {"pg_get_userbyid", 1, RAY_STR, "\"rayforce\""},
     {"pg_encoding_to_char", 1, RAY_STR, "\"UTF8\""},
+    {"pg_size_pretty", 1, RAY_STR, "\"\""}, /* no size is known: NULL */
+    {"shobj_description", 2, RAY_STR, "\"\""},
     /* Nothing has a comment: NULL. */
     {"obj_description", 1, RAY_STR, "\"\""},
     {"obj_description", 2, RAY_STR, "\"\""},
@@ -583,8 +585,11 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
       return 0;
     if (is_comparison(op) || strcmp(op, "~") == 0 || strcmp(op, "!~") == 0)
       return RAY_BOOL;
-    if (strcmp(op, "||") == 0)
-      return RAY_STR;
+    if (strcmp(op, "||") == 0) /* an array column with anything is an array */
+      return e->lexpr != NULL && e->lexpr->node_case == PG_QUERY__NODE__NODE_COLUMN_REF &&
+                     type_of(t, e->lexpr) == RAY_LIST
+                 ? RAY_LIST
+                 : RAY_STR;
     int8_t r = type_of(t, e->rexpr);
     int8_t l = e->lexpr ? type_of(t, e->lexpr) : r;
     if (is_float(l) || is_float(r))
@@ -1251,8 +1256,10 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
       continue;
     /* each must be one that reads; but has_..._privilege() and the
      * ..._description() of a comment are asked about a user or an object
-     * named in text, which is not looked at */
-    bool unread = strncmp(name, "has_", 4) == 0 || strstr(name, "_description") != NULL;
+     * named in text, which is not looked at; nor is a size, which is
+     * not known */
+    bool unread = strncmp(name, "has_", 4) == 0 || strstr(name, "_description") != NULL ||
+                  strcmp(name, "pg_size_pretty") == 0;
     for (size_t k = 0; k < f->n_args && !unread; k++)
       free(capture(t, f->args[k], 0));
     emit(t, session[i].rayfall);

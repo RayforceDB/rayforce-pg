@@ -62,13 +62,14 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"reltoastrelid", I}, {"relhasindex", B}, {"relpersistence", S},
           {"relkind", S}, {"relnatts", I}, {"relchecks", I}, {"relhasrules", B},
           {"relhastriggers", B}, {"relrowsecurity", B}, {"relforcerowsecurity", B},
-          {"relispartition", B}, {"relreplident", S}),
+          {"relispartition", B}, {"relreplident", S}, {"reloptions", A}),
      "pg_catalog", false},
     {"pg_attribute",
      COLS({"attrelid", I}, {"attname", S}, {"atttypid", I}, {"attlen", I},
           {"attnum", I}, {"atttypmod", I}, {"attnotnull", B}, {"atthasdef", B},
           {"attidentity", S}, {"attgenerated", S}, {"attisdropped", B},
-          {"attcollation", I}),
+          {"attcollation", I}, {"attstorage", S}, {"attcompression", S},
+          {"attstattarget", I}),
      "pg_catalog", false},
     {"pg_type",
      COLS({"oid", I}, {"typname", S}, {"typnamespace", I}, {"typowner", I},
@@ -82,7 +83,11 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"datlocprovider", S}, {"datistemplate", B}, {"datallowconn", B},
           {"datcollate", S}, {"datctype", S}, {"datlocale", S}, {"daticulocale", S}, {"daticurules", S}, {"datacl", A}),
      "pg_catalog", false},
-    {"pg_roles", COLS({"oid", I}, {"rolname", S}, {"rolsuper", B}, {"rolcanlogin", B}),
+    {"pg_roles",
+     COLS({"oid", I}, {"rolname", S}, {"rolsuper", B}, {"rolcanlogin", B},
+          {"rolinherit", B}, {"rolcreaterole", B}, {"rolcreatedb", B},
+          {"rolconnlimit", I}, {"rolvaliduntil", S}, {"rolreplication", B},
+          {"rolbypassrls", B}),
      "pg_catalog", false},
     {"pg_tables", COLS({"schemaname", S}, {"tablename", S}, {"tableowner", S}),
      "pg_catalog", false},
@@ -122,6 +127,8 @@ const rpg_table_t rpg_catalog_tables[] = {
           {"definition", S}),
     EMPTY("pg_policy", {"oid", I}, {"polname", S}, {"polrelid", I}, {"polcmd", S},
           {"polpermissive", B}),
+    EMPTY("pg_proc", {"oid", I}, {"proname", S}, {"pronamespace", I}, {"prokind", S},
+          {"prorettype", I}),
     EMPTY("pg_publication", {"oid", I}, {"pubname", S}, {"puballtables", B}),
     EMPTY("pg_publication_namespace", {"oid", I}, {"pnpubid", I}, {"pnnspid", I}),
     EMPTY("pg_publication_rel", {"oid", I}, {"prpubid", I}, {"prrelid", I}),
@@ -202,7 +209,7 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
   row(b, PG_AM, AM_HEAP, "heap");
   row(b, PG_DATABASE, DATABASE, DATABASE_NAME, ROLE, 6, "c", false, true, "C", "C",
       "", "", "");
-  row(b, PG_ROLES, ROLE, ROLE_NAME, true, true);
+  row(b, PG_ROLES, ROLE, ROLE_NAME, true, true, true, true, true, -1, "", false, true);
   for (int i = 0; i < rpg_nsettings; i++)
     row(b, PG_SETTINGS, rpg_settings[i].name, rpg_settings[i].value);
   for (int i = 0; i < NTYPES; i++)
@@ -221,7 +228,8 @@ void rpg_catalog_define(const rpg_schema_t *schema, rpg_buf_t *out) {
     for (int c = 0; c < t->ncols; c++) {
       int ty = type_index(t->cols[c].type);
       row(b, PG_ATTRIBUTE, oid, t->cols[c].name, (int)types[ty].oid,
-          (int)rpg_type_len(types[ty].oid), c + 1, -1, false, false, "", "", false, 0);
+          (int)rpg_type_len(types[ty].oid), c + 1, -1, false, false, "", "", false, 0,
+          "p", "", INT32_MIN /* NULL: no target is set */);
       row(b, IS_COLUMNS, DATABASE_NAME, "public", t->name, t->cols[c].name, c + 1,
           "YES", types[ty].sql, types[ty].name, "pg_catalog", "", "NO", "NEVER");
     }
