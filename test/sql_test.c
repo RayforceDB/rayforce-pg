@@ -653,6 +653,10 @@ int main(void) {
         "SELECT a- -5 ,  'it''s' , '$1',  NULL  -- $4\nFROM t WHERE x =  '7'  AND  "
         "true  AND  'NaN'  >  1.5e3 ");
   binds("SELECT $2", ps, 1, NULL);
+  /* A float is one number, or it is text for the translator to refuse. */
+  binds("SELECT $1, $2",
+        (rpg_param_t[]){{.text = "1-1", .type = RAY_F64}, {.text = "-1e-3", .type = RAY_F64}}, 2,
+        "SELECT  '1-1' ,  -1e-3 ");
 
   ray_runtime_destroy(rt);
   if (failures)

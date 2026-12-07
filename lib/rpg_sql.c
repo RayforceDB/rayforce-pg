@@ -3833,7 +3833,10 @@ static bool put_literal(rpg_buf_t *b, const rpg_param_t *p) {
     /* Bare when it is a plain number; "NaN" and the like stay quoted. */
     const char *d = s + (*s == '-');
     size_t n = strspn(d, is_int(p->type) ? "0123456789" : "0123456789.eE+-");
+    char *end;
     number = *d >= '0' && *d <= '9' && d[n] == '\0';
+    /* one number: "1-1" is of the same letters, and would be worked out */
+    number = number && (strtod(s, &end), *end == '\0');
   }
   if (number || (p->type == RAY_BOOL && (strcmp(s, "true") == 0 ||
                                          strcmp(s, "false") == 0))) {
