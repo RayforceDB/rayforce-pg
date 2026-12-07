@@ -25,6 +25,7 @@
 #include "rpg_types.h"
 
 #include <inttypes.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,7 +136,10 @@ static int fmt_float(char *out, size_t cap, double v, bool single) {
     return snprintf(out, cap, v < 0 ? "-Infinity" : "Infinity");
   int max = single ? 9 : 17;
   int n = 0;
-  for (int prec = single ? 6 : 15; prec <= max; prec++) {
+  /* A value with fewer digits than its type can keep always reads back at
+   * the first precision; a subnormal has fewer digits of its own. */
+  bool subnormal = v != 0 && fabs(v) < (single ? FLT_MIN : DBL_MIN);
+  for (int prec = subnormal ? 1 : single ? 6 : 15; prec <= max; prec++) {
     n = snprintf(out, cap, "%.*g", prec, v);
     if (single ? strtof(out, NULL) == (float)v : strtod(out, NULL) == v)
       break;
