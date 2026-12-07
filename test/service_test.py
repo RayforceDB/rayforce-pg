@@ -280,6 +280,8 @@ try:
 finally:
     for p in running:
         p.terminate()
+    for p in running:
+        p.wait()
     subprocess.run(["rm", "-rf", tmp])
 
 print("service: ok")

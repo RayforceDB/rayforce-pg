@@ -16,7 +16,7 @@ pg_port=$((ray_port + 1))
 ray_pid=$!
 "$rayforce_pg" -l "$pg_port" "$ray_port" &
 pg_pid=$!
-trap 'kill $ray_pid $pg_pid 2>/dev/null' EXIT
+trap 'kill $ray_pid $pg_pid 2>/dev/null; wait 2>/dev/null' EXIT
 sleep 1
 
 export PGHOST=127.0.0.1 PGPORT=$pg_port PGUSER=test PGDATABASE=test
