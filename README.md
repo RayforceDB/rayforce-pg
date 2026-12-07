@@ -219,8 +219,9 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   returns columns, not expressions; an `UPDATE` with `RETURNING` may not
   set a column its `WHERE` names.
 - `CREATE TABLE` takes no constraint, default, or temporary table, and
-  names of ASCII letters, digits and `_` alone; nothing but a table is
-  created or dropped.
+  names of ASCII letters, digits and `_` alone, in `public`, and not a
+  name rayforce holds for something else (`count`, `type`); nothing but a
+  table is created or dropped.
 - No `COPY`, no `LISTEN` and `NOTIFY`, no `SET` that would change
   something.
 - Functions other than those above are refused, `length()` among them.
@@ -245,7 +246,8 @@ Where an answer differs from PostgreSQL's, by rayforce's nature and not by
 mistake; `test/diff/divergent.sql` has a statement for each:
 
 - NULL is a value like another: it equals itself, is less than any other,
-  sorts first and is counted by `count(x)`.
+  sorts first and is counted by `count(x)`. `sum()` of no rows, or of
+  NULLs alone, is 0.
 - An empty string is NULL. `bool` has no NULL: an `INSERT` that gives a
   `bool` column a NULL, or leaves the column out, is refused.
 - The uuid of all zeros is a uuid's NULL: NULL is stored as it, and that
@@ -255,7 +257,9 @@ mistake; `test/diff/divergent.sql` has a statement for each:
   `int8`, `int8` runs into NULL. The least value of each integer type is its
   NULL, and is refused as a constant.
 - Division by zero is NULL.
-- A number with a decimal point is `float8`: there is no `numeric`.
+- A number with a decimal point is `float8`: there is no `numeric`. Made
+  whole by a cast, or by the column it is inserted into, one half goes to
+  the even neighbour: 2.5 is 2, where PostgreSQL's `numeric` gives 3.
 - `time` is kept to the millisecond, `timestamp` between the years 1708 and
   2262, `date` from the year 1; a constant outside these is refused.
 - `NaN` and `Infinity` are refused.
