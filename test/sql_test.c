@@ -434,8 +434,9 @@ int main(void) {
   bad("SET TIME ZONE 'Europe/Kyiv'", "0A000", "timezone cannot be set to anything but UTC");
   bad("SET client_encoding = 'LATIN1'", "0A000", "anything but UTF8");
   bad("SET statement_timeout = 5", "42704", "statement_timeout");
-  bad("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", "0A000",
-      "this SET form");
+  does("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", "0", "SET");
+  does("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED", "0", "SET");
+  bad("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "0A000", "this SET form");
   ok("SELECT current_catalog, current_schema",
      "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"public\"})",
      "current_catalog,current_schema");

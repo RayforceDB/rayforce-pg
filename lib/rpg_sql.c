@@ -3241,6 +3241,18 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
                v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_SET_DEFAULT;
   bool fine = v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_RESET_ALL;
   char value[128] = "";
+  if (v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_SET_MULTI) {
+    /* An isolation level, any: a statement is a transaction to itself, and
+     * alone it is as isolated as any level asks. */
+    fine = v->n_args > 0;
+    for (size_t i = 0; i < v->n_args && fine; i++)
+      fine = v->args[i]->node_case == PG_QUERY__NODE__NODE_DEF_ELEM &&
+             strcmp(v->args[i]->def_elem->defname, "transaction_isolation") == 0;
+    if (!fine) {
+      unsupported(t, "this SET form");
+      return;
+    }
+  }
   if (!reset && !fine && v->kind != PG_QUERY__VARIABLE_SET_KIND__VAR_SET_VALUE) {
     unsupported(t, "this SET form");
     return;
@@ -3268,7 +3280,10 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
     fail(t, "42704", "unrecognized configuration parameter \"%s\"", v->name);
   } else {
     emit(t, "0");
-    strcpy(stmt->tag, v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_SET_VALUE ? "SET" : "RESET");
+    strcpy(stmt->tag, v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_RESET ||
+                              v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_RESET_ALL
+                          ? "RESET"
+                          : "SET");
     stmt->kind = RPG_DONE;
   }
 }
