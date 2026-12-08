@@ -40,7 +40,7 @@ refuses what it cannot translate. Nothing has been run when it does.
 | `42702` | a name that fits more than one column or table | `column reference "ab" is ambiguous` |
 | `42803` | an aggregate where none may be, or a column that is not grouped | `aggregate functions are not allowed here` |
 | `42P10` | a place in `ORDER BY` or `GROUP BY` that the select list has not | `ORDER BY position 4 is not in select list` |
-| `42804` | the sides of a `UNION ALL` differ in type | `UNION types of column 1 cannot be matched` |
+| `42804` | the sides of a `UNION ALL` differ in type | `UNION types of column 1 cannot be matched: a cast on one side makes them one` |
 | `42P07` | `CREATE TABLE` of a table that is there | `relation "t2" already exists` |
 | `42701` | a column named twice in `INSERT` | `column "sym" specified more than once` |
 | `3F000` | `CREATE TABLE` in a schema that is not there | `schema "foo" does not exist` |

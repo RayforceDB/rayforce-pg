@@ -10,6 +10,16 @@ may take from the others.
 
 ### New features
 
+- **A list as drivers send it.** `x = ANY($1)` with an array for the
+  parameter, in text or in binary, and `x = ANY('{1,2,3}')`: how psycopg,
+  pgx and node-postgres pass a list. It was refused.
+- **`LIKE` with a pattern put together**, `'%' || $1 || '%'`, which is
+  SQLAlchemy's `contains()`, `startswith()` and `endswith()`; and
+  `date_trunc($1, ts)` with the unit for a parameter, its
+  `func.date_trunc("month", ...)`.
+- **`UNION ALL` of numbers of two kinds**: `integer` with `bigint`, either
+  with `double precision`. The narrower side is made the wider, as in
+  PostgreSQL; it was `42804`.
 - **Subqueries that name the row around them.** A subquery whose `WHERE`
   holds columns of the outer query equal to its own is grouped by those
   and joined to the query: `(SELECT max(u.px) FROM u WHERE u.sym = t.sym)`,
@@ -53,6 +63,14 @@ may take from the others.
 
 ### Bug fixes
 
+- **A table with a column named `max`, `min` or `if` can be updated.**
+  Every `UPDATE` of an `integer` column in it failed with rayforce's
+  `head is not callable`: the check of the value's range called `max`,
+  and rayforce read the column. A constant that fits is now stored
+  without the check; a computed value that needs it is refused in words.
+- **A window function is refused as one** wherever it stands: beside
+  other columns it was told to `GROUP BY`, and `row_number()` was a
+  function "with these arguments".
 - **The time is one all through a statement.** Each `now()`,
   `current_timestamp` and `current_date` read the clock for itself, and in
   some places once a row: two `now()` in one `INSERT` differed, and

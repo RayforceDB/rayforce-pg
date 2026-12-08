@@ -305,9 +305,14 @@ ORDER BY qty DESC, 1 LIMIT 3
 (select {from: Trades _c0: Sym _c1: Qty})) desc: _c1 asc: _c0 take: 3})
 ```
 
+Where a column is a number of one kind on one side and of another on the
+other (`integer` and `bigint`, either and `double precision`), the
+narrower side is made the wider; `text` of rayforce's two kinds is text.
+Anything else must be cast by hand.
+
 | Statement | Answer |
 | --- | --- |
-| `SELECT sym FROM trades UNION ALL SELECT qty FROM trades` | `42804` UNION types of column 1 cannot be matched |
+| `SELECT sym FROM trades UNION ALL SELECT qty FROM trades` | `42804` UNION types of column 1 cannot be matched: a cast on one side makes them one |
 | `SELECT sym FROM trades UNION ALL SELECT sym, qty FROM trades` | `42601` each UNION query must have the same number of columns |
 | `SELECT sym FROM trades UNION SELECT sym FROM trades` | `0A000` a set operation is not supported |
 
@@ -425,8 +430,11 @@ SELECT id FROM trades WHERE sym = ANY (ARRAY['AAPL', 'MSFT']);
 ```
 
 `IN` takes a list of expressions or a [subquery](#subqueries). `ANY` is
-taken with `=`, and an `ARRAY[...]` or a subquery, which is how drivers
-write a list.
+taken with `=`, and an `ARRAY[...]`, a subquery, or an array as drivers
+send a list: one parameter, `= ANY($1)`, in text (`'{1,2,3}'`) or in
+binary, of one dimension. Its elements are read as the type of what is
+compared with them; an array of nothing has nothing in it. Asked what
+the parameter is, the service says `text`.
 
 ### Subqueries
 
@@ -765,6 +773,13 @@ a column, and a value that cannot be converted to the column's type
 (`UPDATE trades SET day = qty`). So is the setting of a column named
 `from`, `where` or `by`, which rayforce's `update` reads as its own
 words: `0A000` UPDATE of a column named "where" is not supported.
+
+A value that is checked on its way to a narrower type (`v::smallint`, or
+`SET v = v + 1` of an `integer` column, whose sum is a `bigint`) is
+refused in a table with a column named `max`, `min`, `if`, `or`, `and`,
+`not`, `abs`, `as` or `raise`: the check calls rayforce's functions of
+those names, and rayforce would read the column. A constant that fits
+needs no check, and is taken.
 
 ## DELETE
 
