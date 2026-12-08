@@ -544,6 +544,35 @@ int main(void) {
        "(as 'GUID [\"00000000-0000-0000-0000-000000000000\" "
        "\"00000000-0000-0000-0000-000000000000\"]))) 0)", "INSERT 0 2");
   bad("INSERT INTO narrow (h) VALUES (40000.5)", "22003", "smallint");
+  /* An operand that is written more than once, and is more than a name or
+   * a constant, is written once: as the argument of a function. */
+  ok("SELECT (qty + 1) / 2, 7 % (qty + 1), (qty + 1) / (qty - 1) FROM trades",
+     "(select {from: Trades _c0: ((fn [_x] (+ (div _x 2) (as 'I64 (and (!= (% _x 2) 0) (!= "
+     "(< _x 0) (< 2 0)))))) (+ Qty 1)) _c1: ((fn [_y] (- (% 7 _y) (* _y (as 'I64 (and (!= "
+     "(% 7 _y) 0) (!= (< 7 0) (< _y 0))))))) (+ Qty 1)) _c2: ((fn [_x _y] (+ (div _x _y) "
+     "(as 'I64 (and (!= (% _x _y) 0) (!= (< _x 0) (< _y 0)))))) (+ Qty 1) (- Qty 1))})",
+     "?column?,?column?,?column?");
+  ok("SELECT ((qty / 2) / 2) / 2 FROM trades",
+     "(select {from: Trades _c0: ((fn [_x] (+ (div _x 2) (as 'I64 (and (!= (% _x 2) 0) (!= "
+     "(< _x 0) (< 2 0)))))) ((fn [_x] (+ (div _x 2) (as 'I64 (and (!= (% _x 2) 0) (!= (< _x "
+     "0) (< 2 0)))))) (+ (div Qty 2) (as 'I64 (and (!= (% Qty 2) 0) (!= (< Qty 0) (< 2 "
+     "0)))))))})",
+     "?column?");
+  ok("SELECT round(px * 2), (px * 2)::int FROM trades",
+     "(select {from: Trades _c0: ((fn [_x] (if (== (- _x (floor _x)) 0.5) (* 2 (round (/ _x "
+     "2))) (round _x))) (* Px 2)) _c1: ((fn [_x] (as 'I32 (if (== (- _x (floor _x)) 0.5) (* 2 "
+     "(round (/ _x 2))) (round _x)))) (* Px 2))})",
+     "round,int4");
+  ok("SELECT coalesce(qty + 1, qty + 2, 3), nullif(qty + 1, 2) FROM trades",
+     "(select {from: Trades _c0: ((fn [_x] (if (nil? _x) ((fn [_x] (if (nil? _x) 3 _x)) (+ "
+     "Qty 2)) _x)) (+ Qty 1)) _c1: ((fn [_x] (if (== _x 2) 0Nl _x)) (+ Qty 1))})",
+     "coalesce,nullif");
+  ok("SELECT CASE qty + 1 WHEN 1 THEN 'a' ELSE 'b' END FROM trades",
+     "(select {from: Trades _c0: ((fn [_x] (if (== _x 1) \"a\" \"b\")) (+ Qty 1))})", "case");
+  ok("SELECT sym FROM trades WHERE qty + 1 BETWEEN 1 AND 5 AND qty + 1 NOT IN (qty, 3)",
+     "(select {from: Trades _c0: Sym where: (and ((fn [_x] (and (>= _x 1) (<= _x 5))) (+ Qty "
+     "1)) (not ((fn [_x] (or (== _x Qty) (== _x 3))) (+ Qty 1))))})",
+     "Sym");
   /* A NULL of each narrow type. */
   does("UPDATE narrow SET h = NULL, e = NULL WHERE i = 1",
        "(first (list (count (select {from: narrow where: (== i 1)})) "

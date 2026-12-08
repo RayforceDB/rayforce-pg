@@ -962,6 +962,31 @@ static char *capture(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   return (char *)text.data;
 }
 
+/* Some translations write an operand more than once. One that is more
+ * than a name or a constant is then written once, as the argument of a
+ * function, and `param` stands for it: written out each time, every level
+ * of nesting would multiply the text. A parameter begins with an
+ * underscore, as no name written in SQL reaches Rayfall doing. What to
+ * write for the operand `x` is returned; let_end closes what this began,
+ * and frees `x`. */
+static const char *let(tr_t *t, const char *x, const char *param) {
+  if (x == NULL || x[0] != '(')
+    return x;
+  emit(t, "((fn [");
+  emit(t, param);
+  emit(t, "] ");
+  return param;
+}
+
+static void let_end(tr_t *t, char *x, const char *as) {
+  if (x != NULL && as != x) {
+    emit(t, ") ");
+    emit(t, x);
+    emit(t, ")");
+  }
+  free(x);
+}
+
 static void emit_all(tr_t *t, const char *const *parts, size_t n) {
   for (size_t i = 0; i < n; i++)
     emit(t, parts[i]);
@@ -1027,6 +1052,7 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   bool negated = op != NULL && (op[0] == '!' || strcmp(op, "<>") == 0);
   int8_t lt = type_of(t, e->lexpr);
   char *x = NULL, *pattern;
+  const char *v;
 
   switch (e->kind) {
   case PG_QUERY__A__EXPR__KIND__AEXPR_LIKE:
@@ -1076,6 +1102,7 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
     /* A vector of uuids is cast as a whole from its strings. */
     bool guids = vector && lt == RAY_GUID && is_string_const(items[0]);
     emit(t, negated ? "(not " : "");
+    v = vector ? x : let(t, x, "_x");
     emit(t, vector ? "(in " : "(or");
     if (vector)
       EMIT(t, x, guids ? " (as 'GUID [" : " [");
@@ -1087,12 +1114,14 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
         emit(t, i ? " " : "");
         tr_expr(t, items[i], lt);
       } else {
-        EMIT(t, " (== ", x, " ");
+        EMIT(t, " (== ", v, " ");
         tr_expr(t, items[i], lt);
         emit(t, ")");
       }
     }
     emit(t, guids ? "]))" : vector ? "])" : ")");
+    let_end(t, x, v);
+    x = NULL;
     emit(t, negated ? ")" : "");
     break;
   }
@@ -1103,22 +1132,30 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
     negated = e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_NOT_BETWEEN;
     if ((x = capture(t, e->lexpr, 0)) == NULL)
       return;
-    EMIT(t, negated ? "(not " : "", "(and (>= ", x, " ");
+    emit(t, negated ? "(not " : "");
+    v = let(t, x, "_x");
+    EMIT(t, "(and (>= ", v, " ");
     tr_expr(t, l->items[0], lt);
-    EMIT(t, ") (<= ", x, " ");
+    EMIT(t, ") (<= ", v, " ");
     tr_expr(t, l->items[1], lt);
-    emit(t, negated ? ")))" : "))");
+    emit(t, "))");
+    let_end(t, x, v);
+    x = NULL;
+    emit(t, negated ? ")" : "");
     break;
   }
 
   case PG_QUERY__A__EXPR__KIND__AEXPR_NULLIF:
     if ((x = capture(t, e->lexpr, 0)) == NULL)
       return;
-    EMIT(t, "(if (== ", x, " ");
+    v = let(t, x, "_x");
+    EMIT(t, "(if (== ", v, " ");
     tr_expr(t, e->rexpr, lt);
     emit(t, ") ");
     tr_null(t, lt);
-    EMIT(t, " ", x, ")");
+    EMIT(t, " ", v, ")");
+    let_end(t, x, v);
+    x = NULL;
     break;
 
   default:
@@ -1167,10 +1204,11 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
   } else if (is_float(from) && is_int(to)) {
     /* PostgreSQL rounds a fraction of one half to the even neighbour. */
     char *x = capture(t, n, 0);
+    const char *v = let(t, x, "_x");
     if (x != NULL)
-      EMIT(t, "(as ", sym, " (if (== (- ", x, " (floor ", x,
-           ")) 0.5) (* 2 (round (/ ", x, " 2))) (round ", x, ")))");
-    free(x);
+      EMIT(t, "(as ", sym, " (if (== (- ", v, " (floor ", v,
+           ")) 0.5) (* 2 (round (/ ", v, " 2))) (round ", v, ")))");
+    let_end(t, x, v);
   } else {
     unsupported(t, "this conversion");
   }
@@ -1183,17 +1221,18 @@ static void tr_type_name(tr_t *t, const PgQuery__Node *n, const char *other) {
   char oid[24];
   if (x == NULL)
     return;
+  const char *v = let(t, x, "_x");
   for (int i = 0; i < rpg_npg_types; i++) {
     snprintf(oid, sizeof oid, "%u", (unsigned)rpg_pg_types[i].oid);
-    EMIT(t, "(if (== ", x, " ", oid, ") \"", rpg_pg_types[i].sql, "\" ");
+    EMIT(t, "(if (== ", v, " ", oid, ") \"", rpg_pg_types[i].sql, "\" ");
   }
   if (other != NULL)
     EMIT(t, "\"", other, "\"");
   else
-    EMIT(t, "(as 'STR ", x, ")");
+    EMIT(t, "(as 'STR ", v, ")");
   for (int i = 0; i < rpg_npg_types; i++)
     emit(t, ")");
-  free(x);
+  let_end(t, x, v);
 }
 
 static bool is_regtype(const PgQuery__TypeName *tn) {
@@ -1351,12 +1390,13 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   if (strcmp(name, "round") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
     /* Half to even, as PostgreSQL rounds a double precision. */
     char *x = capture(t, f->args[0], 0);
+    const char *v = is_int(arg) ? x : let(t, x, "_x");
     if (x != NULL && is_int(arg))
       EMIT(t, "(as 'F64 ", x, ")");
     else if (x != NULL)
-      EMIT(t, "(if (== (- ", x, " (floor ", x, ")) 0.5) (* 2 (round (/ ", x,
-           " 2))) (round ", x, "))");
-    free(x);
+      EMIT(t, "(if (== (- ", v, " (floor ", v, ")) 0.5) (* 2 (round (/ ", v,
+           " 2))) (round ", v, "))");
+    let_end(t, x, v);
     return;
   }
   if ((strcmp(name, "substr") == 0 || strcmp(name, "substring") == 0) &&
@@ -1518,16 +1558,17 @@ static void tr_regex(tr_t *t, const PgQuery__AExpr *e, bool negated) {
     char *x = capture(t, e->lexpr, RAY_STR);
     g = (char *)globs.data;
     emit(t, negated ? "(not " : "");
+    const char *v = nglobs > 1 ? let(t, x, "_x") : x;
     for (int i = 0; x != NULL && i < nglobs; i++, g += strlen(g) + 1) {
-      EMIT(t, i + 1 < nglobs ? "(or " : "", "(like ", folded ? "(lower " : "", x,
+      EMIT(t, i + 1 < nglobs ? "(or " : "", "(like ", folded ? "(lower " : "", v,
            folded ? ") " : " ");
       emit_string(t, g);
       emit(t, i + 1 < nglobs ? ") " : ")");
     }
     for (int i = 1; i < nglobs; i++)
       emit(t, ")");
+    let_end(t, x, v);
     emit(t, negated ? ")" : "");
-    free(x);
   }
   rpg_buf_free(&globs);
 }
@@ -1594,7 +1635,13 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
     rpg_put_bytes(&t->out, "", 1);
     rpg_buf_t b = swap_out(t, saved);
     if (!t->failed && !a.oom && !b.oom) {
+      /* each operand written once: see let */
       const char *x = (char *)a.data, *y = (char *)b.data;
+      bool fx = x[0] == '(', fy = y[0] == '(';
+      if (fx || fy)
+        EMIT(t, "((fn [", fx ? "_x" : "", fx && fy ? " " : "", fy ? "_y" : "", "] ");
+      x = fx ? "_x" : x;
+      y = fy ? "_y" : y;
       const char *parts[] = {division ? "(+ (div " : "(- (% ", x, " ", y, ") ",
                              division ? "" : "(* ", division ? "" : y,
                              division ? "" : " ", "(as 'I64 (and (!= (% ", x, " ",
@@ -1602,6 +1649,9 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
                              division ? "" : ")"};
       for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
         emit(t, parts[i]);
+      if (fx || fy)
+        EMIT(t, ") ", fx ? (char *)a.data : "", fx && fy ? " " : "",
+             fy ? (char *)b.data : "", ")");
     } else if (!t->failed) {
       fail(t, RPG_OOM, "out of memory");
     }
@@ -1793,18 +1843,24 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     const PgQuery__CoalesceExpr *c = n->coalesce_expr;
     int8_t ty = type_of(t, n);
     size_t open = 0;
+    char **xs = calloc(c->n_args, sizeof *xs);
+    if (xs == NULL) {
+      fail(t, RPG_OOM, "out of memory");
+      break;
+    }
     for (size_t i = 0; i + 1 < c->n_args && !t->failed; i++, open++) {
-      char *x = capture(t, c->args[i], ty);
-      if (x != NULL)
-        EMIT(t, "(if (nil? ", x, ") ");
-      free(x);
+      xs[i] = capture(t, c->args[i], ty);
+      if (xs[i] != NULL)
+        EMIT(t, "(if (nil? ", let(t, xs[i], "_x"), ") ");
     }
     tr_expr(t, c->args[c->n_args - 1], ty);
-    for (size_t i = open; i-- > 0 && !t->failed;) {
-      emit(t, " ");
-      tr_expr(t, c->args[i], ty);
-      emit(t, ")");
+    for (size_t i = open; i-- > 0;) {
+      const char *v = xs[i] != NULL && xs[i][0] == '(' ? "_x" : xs[i];
+      if (xs[i] != NULL)
+        EMIT(t, " ", v, ")");
+      let_end(t, xs[i], v);
     }
+    free(xs);
     break;
   }
   case PG_QUERY__NODE__NODE_CASE_EXPR: {
@@ -1812,11 +1868,12 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     int8_t ty = type_of(t, n);
     int8_t arg = c->arg ? type_of(t, c->arg) : 0;
     char *x = c->arg ? capture(t, c->arg, 0) : NULL;
+    const char *v = let(t, x, "_x");
     for (size_t i = 0; i < c->n_args && !t->failed; i++) {
       const PgQuery__CaseWhen *w = c->args[i]->case_when;
       emit(t, "(if ");
       if (x != NULL)
-        EMIT(t, "(== ", x, " ");
+        EMIT(t, "(== ", v, " ");
       tr_expr(t, w->expr, x ? arg : RAY_BOOL);
       emit(t, x ? ") " : " ");
       tr_expr(t, w->result, ty);
@@ -1828,7 +1885,7 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
       tr_null(t, ty);
     for (size_t i = 0; i < c->n_args; i++)
       emit(t, ")");
-    free(x);
+    let_end(t, x, v);
     break;
   }
   case PG_QUERY__NODE__NODE_BOOLEAN_TEST: {
