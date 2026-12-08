@@ -216,10 +216,10 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   driver that opens a transaction by itself must be set to autocommit; see
   [Connecting](#connecting).
 - No window functions.
-- A subquery in an expression does not see the columns of the query
-  around it, but in `EXISTS` by one equality: no other correlated
-  subquery. `NOT IN` takes a NULL of the subquery for a value like
-  another.
+- A subquery in an expression may name a column of the query around it
+  only as equal to one of its own, in its `WHERE`, and not in a grouped
+  query's columns, `UPDATE` or `DELETE`. `NOT IN` takes a NULL of the
+  subquery for a value like another.
 - No `UNION` but `UNION ALL`, no `INTERSECT` or `EXCEPT`, no `CROSS JOIN`,
   `NATURAL JOIN` or `JOIN ... USING`, no `WITH RECURSIVE`, `LATERAL`,
   `DISTINCT ON` or `FOR UPDATE`. A join needs an equality between columns

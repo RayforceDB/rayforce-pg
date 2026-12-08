@@ -153,17 +153,17 @@ Tested: Core with bound parameters; the ORM's `add_all`, `get`, `select`
 with `where`, `in_`, `like`, `between`, `distinct`, `order_by`, `limit`
 and `offset`, `group_by` with `func.count` and `func.sum`, a subquery in
 `FROM`, and in an expression as `.exists()`, `in_(select(...))` and
-`scalar_subquery()` write it, with `.exists()` that names the row around
-it by one column; a change and a delete of a loaded object; `update()` and
+`scalar_subquery()` write it, with `.exists()` and `scalar_subquery()`
+that name the row around them by its columns; a change and a delete of a loaded object; `update()` and
 `delete()` with their row counts; the inspector's `get_table_names` and
 `has_table`; `drop_all`.
 
 Not working, each refused with `0A000` but the second:
 
 - `Base.metadata.create_all()`: it writes a primary key and `NOT NULL`.
-- The inspector's `get_columns()`: it asks with subqueries that name
-  columns of the query around them, and of `pg_sequence`, which the
-  catalog has not (`42P01`).
+- The inspector's `get_columns()`: it asks of `pg_sequence`, which the
+  catalog has not (`42P01`), with subqueries that name columns of the
+  query around them in more ways than are rewritten.
 - An engine without the autocommit settings: it opens a transaction when
   it connects.
 

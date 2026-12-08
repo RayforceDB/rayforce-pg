@@ -453,10 +453,12 @@ SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades WHERE ok)
  (at (select {from: Trades _c0: Qty where: Ok}) '_c0))
 ```
 
-So it does not see the columns of the query around it, with one
-exception: `EXISTS` whose `WHERE` ties one of its columns to one of the
-outer query by `=`, the rest of it speaking of its own tables alone. That
-is the outer column `IN` the subquery, and is written so:
+So it does not see the columns of the query around it as it stands. A
+subquery that names them is rewritten, when its `WHERE` holds each of them
+equal to an expression of its own tables, and the rest of the `WHERE`
+speaks of those tables alone.
+
+`EXISTS` by one such equality is the outer column `IN` the subquery:
 
 ```sql
 SELECT sym FROM trades t
@@ -468,14 +470,54 @@ WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.ok)
  (at (select {from: Trades _c0: Sym where: Ok}) '_c0))
 ```
 
-A `LIMIT` in such an `EXISTS`, which some write to end it early, is left
-out; one with `GROUP BY`, `HAVING`, `DISTINCT`, `OFFSET` or an aggregate
-is refused, as is any other subquery that names an outer column:
+Any other is grouped by the columns it is tied by, one row for each of
+their values, and the rows of the query are joined to it by a left join:
+the subquery is then a column of the join, NULL where no row was joined.
+
+```sql
+SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t
+```
+
+```
+((fn [_q0]
+   (select {from: (left-join [_e5_0] (update {from: Trades _e5_0: Sym})
+                             (select {from: _q0 _e5_0: _c0 _d5_v: _c1}))
+            _c0: Sym _c1: _d5_v}))
+ (select {from: (select {from: Trades by: {_g0: Sym} _a0: (max Px)
+                         where: (not (nil? Sym))})
+          _c0: _g0 _c1: _a0}))
+```
+
+Written so are:
+
+- `(SELECT agg(...) FROM u WHERE u.k = t.k AND ...)`, one aggregate alone;
+  `count` of no rows is 0, any other NULL.
+- `(SELECT u.x FROM u WHERE u.k = t.k AND ...)`, a value of the one row
+  there is for the key, with `LIMIT 1` of any of them.
+- `EXISTS` and `NOT EXISTS` by several equalities.
+- `x IN (SELECT u.x FROM u WHERE u.k = t.k)` and `NOT IN`.
+
+The outer side of each equality is a column, up to eight of them; where
+the two sides are of two kinds of number, or of text, both are made one.
+A NULL key is joined to nothing, as in PostgreSQL.
+
+Such a subquery stands in `WHERE` or among the columns of a `SELECT`
+that is not grouped and has one item in `FROM` (a table, a join, a
+subquery); not in `GROUP BY` queries' columns, `HAVING`, `ORDER BY`,
+`UPDATE` or `DELETE`. A `LIMIT` in `EXISTS`, which some write to end it
+early, is left out.
+
+One difference from PostgreSQL: where a subquery asked for its value has
+two rows for a key, the statement is refused with `21000` though no row of
+the query asks for that key; PostgreSQL refuses only when one does.
 
 | Statement | Answer |
 | --- | --- |
-| `SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t` | `42P01` missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality |
-| `... WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.qty = t.qty)` | the same: two equalities |
+| `SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym AND u.qty > t.qty) FROM trades t` | `42P01` missing FROM-clause entry for table "t"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE |
+| `... (SELECT max(u.px) + 1 FROM trades u WHERE u.sym = t.sym)` | the same: more than an aggregate alone |
+| `... (SELECT u.px FROM trades u WHERE u.sym = t.sym ORDER BY u.ts DESC LIMIT 1)` | the same: the first of a sorted subquery |
+| `SELECT sym, count(*), (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t GROUP BY sym` | the same: among grouped columns |
+| `UPDATE trades t SET qty = (SELECT max(u.qty) FROM trades u WHERE u.sym = t.sym)` | the same |
 | `... WHERE (qty, px) IN (SELECT qty, px FROM trades)` | `0A000` this subquery is not supported |
 | `... WHERE qty > ALL (SELECT qty FROM trades)`, `qty < ANY (SELECT ...)` | `0A000` this subquery is not supported |
 | `... WHERE qty IN (SELECT qty, px FROM trades)` | `42601` subquery has too many columns |
@@ -988,8 +1030,9 @@ construct and ends in "is not supported".
 **Queries.**
 
 - Window functions, and `FILTER` on an aggregate.
-- A subquery that names a column of the query around it, but
-  [EXISTS by one equality](#subqueries); a row `IN` a subquery; `ALL`, and
+- A subquery that names a column of the query around it
+  [otherwise than as equal to one of its own](#subqueries), or in a
+  grouped query's columns, `UPDATE` or `DELETE`; a row `IN` a subquery; `ALL`, and
   `ANY` with an operator other than `=`, of a subquery; `WITH` inside
   one.
 - `UNION` without `ALL`, `INTERSECT`, `EXCEPT`.

@@ -121,6 +121,17 @@ SELECT k FROM edge WHERE k NOT IN (SELECT i2 FROM edge) AND k < 4;
 
 `IN` and `EXISTS` answer as PostgreSQL's do: a NULL is in nothing.
 
+A subquery that [names the row around it](sql.md#subqueries) and is asked
+for its value is computed for every key before the query: two rows for
+one key are refused with `21000` though the query has no row of that key,
+where PostgreSQL would then not have looked.
+
+```sql
+SELECT id, (SELECT u.id FROM trades u WHERE u.sym = t.sym) FROM trades t WHERE sym = 'IBM';
+-- PostgreSQL:   the one IBM row
+-- rayforce-pg:  21000, another sym has two rows
+```
+
 ## sum() of nothing is 0
 
 `sum()` of no rows, or of NULLs alone, is 0 where PostgreSQL gives NULL.

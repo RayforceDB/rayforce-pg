@@ -10,6 +10,14 @@ may take from the others.
 
 ### New features
 
+- **Subqueries that name the row around them.** A subquery whose `WHERE`
+  holds columns of the outer query equal to its own is grouped by those
+  and joined to the query: `(SELECT max(u.px) FROM u WHERE u.sym = t.sym)`,
+  `(SELECT s.name FROM s WHERE s.id = t.id)`, `EXISTS` by several
+  equalities, `x IN (SELECT ... WHERE u.k = t.k)`; in `WHERE` and among
+  the columns of a `SELECT` that is not grouped. Each was refused before.
+  A subquery asked for its value names its column as PostgreSQL does
+  (`max`, `exists`), not `?column?`.
 - **Subqueries in expressions.** `x IN (SELECT ...)`, `NOT IN`,
   `= ANY (SELECT ...)`, `EXISTS`, `NOT EXISTS`, and `(SELECT ...)` for its
   one value, in `SELECT`, `UPDATE` and `DELETE`, with parameters, one
