@@ -5,10 +5,36 @@ All notable changes to rayforce-pg are documented in this file.
 ## **Unreleased**
 
 What an independent review found: first what lost rows or stopped the
-service, then answers that were wrong.
+service, then answers that were wrong, then limits on what one client
+may take from the others.
+
+### New features
+
+- **`-s SECONDS`: a time a statement may take.** When it is up rayforce is
+  told to stop the statement, the client is told `57014` and disconnected,
+  and the other clients are served again. Without it a statement, or a
+  rayforce that does not answer, held every client for as long as it
+  liked.
+- **`-i SECONDS`: a time a client may be idle.** One that sends and takes
+  nothing for that long is told `57P05` and let go, and what it held with
+  it.
+- **`-r`: TLS or nothing.** A client that does not ask for TLS is refused
+  before it is asked for its password.
+- **`-m MEGABYTES`: the largest message taken**, 256 as before unless
+  said. A larger one is refused by the length it claims (`54000`).
 
 ### Bug fixes
 
+- **Clients that do not log in can no longer keep others out.** 256 idle
+  connections, with no password, filled the service for a minute. At most
+  64 may now be yet to log in: one more, and the one that has waited
+  longest is let go.
+- **Bind takes its parameters in the time of going through them once.**
+  It went through them again for each: 64000 parameters held every client
+  five seconds.
+- **A client holds 4096 prepared statements at most** (`53400`); there was
+  no end to them.
+- **A client that is gone is found out**: its socket is kept alive by TCP.
 - **A cast to a narrower type refuses what does not fit** (`22003`), as
   PostgreSQL does: `70000::smallint` was `4464`, `1e10::int` was
   `2147483647`, and `UPDATE t SET h = a * 1000` stored what was left of

@@ -52,7 +52,8 @@ SELECT sym, sum(qty), avg(px) FROM trades GROUP BY sym ORDER BY sym;
 ```
 
 ```
-usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT
+usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY [-r]] [-t SECONDS] [-s SECONDS]
+                   [-i SECONDS] [-m MEGABYTES] [HOST:]PORT
        rayforce-pg -V
 ```
 
@@ -60,7 +61,11 @@ usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT
 | --- | --- | --- |
 | `-l [HOST:]PORT` | where to listen for PostgreSQL clients | `127.0.0.1:5432` |
 | `-c CERT -k KEY` | offer TLS with this certificate chain and key (PEM); TLS 1.2 at least | no TLS |
+| `-r` | refuse a client that does not use TLS | TLS is offered, not required |
 | `-t SECONDS` | how long a client has to log in | `60` |
+| `-s SECONDS` | how long a statement may take | `0`: any time |
+| `-i SECONDS` | how long a client may send and take nothing | `0`: any time |
+| `-m MEGABYTES` | the largest message taken from a client, 1 to 256 | `256` |
 | `-V` | tell the version and leave | |
 | `[HOST:]PORT` | the rayforce server | host `127.0.0.1` |
 
@@ -234,8 +239,12 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   no `~*`, and a regular expression has no brackets, classes or
   repetition but `.*`.
 - One process, one thread: a statement being run holds every client until
-  it ends, and a CancelRequest is not acted on. At most 256 clients at
-  once; one more is told there are too many (SQLSTATE `53300`). Each
+  it ends, and a CancelRequest is not acted on. `-s` gives a statement a
+  time it may take: when it is up rayforce is told to stop, and the client
+  is let go (SQLSTATE `57014`) to connect anew. At most 256 clients at
+  once; one more is told there are too many (SQLSTATE `53300`). Of them 64
+  may be yet to log in: one more, and the one that has waited longest is
+  let go. Each
   client takes two file descriptors, so 256 of them need `ulimit -n` over
   the 256 that macOS gives by default.
 - The service keeps a whole result in memory while it sends it: a million

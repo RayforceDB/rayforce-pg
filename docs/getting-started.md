@@ -125,7 +125,8 @@ ERROR:  column "ID" does not exist
 ## The command line
 
 ```
-usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT
+usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY [-r]] [-t SECONDS] [-s SECONDS]
+                   [-i SECONDS] [-m MEGABYTES] [HOST:]PORT
        rayforce-pg -V
 ```
 
@@ -133,7 +134,11 @@ usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT
 | --- | --- | --- |
 | `-l [HOST:]PORT` | where to listen for PostgreSQL clients | `127.0.0.1:5432` |
 | `-c CERT -k KEY` | offer TLS with this certificate chain and key, both PEM | no TLS |
+| `-r` | refuse a client that does not use TLS | TLS is offered, not required |
 | `-t SECONDS` | how long a client has to log in | `60` |
+| `-s SECONDS` | how long a statement may take | `0`: any time |
+| `-i SECONDS` | how long a client may send and take nothing | `0`: any time |
+| `-m MEGABYTES` | the largest message taken from a client, 1 to 256 | `256` |
 | `-V` | print the version and leave | |
 | `[HOST:]PORT` | the rayforce server | host `127.0.0.1` |
 
@@ -198,6 +203,11 @@ build/rayforce-pg -l 5433 -c cert.pem -k key.pem 7701
 `-c` takes a file with the certificate and, behind it, any chain up to the
 authority that signed it.
 
+TLS is offered and not required: a client that does not ask for it goes
+on in the clear, its password with it. With `-r` such a client is refused
+before it is asked for a password (SQLSTATE `28000`, this server takes
+connections over TLS alone).
+
 ```sh
 psql "host=127.0.0.1 port=5433 user=me password=secret sslmode=require"
 psql "host=localhost port=5433 user=me password=secret sslmode=verify-full sslrootcert=cert.pem"
@@ -235,7 +245,30 @@ service itself stays up. See [Errors](errors.md#errors-that-end-the-connection).
 - **One thread.** The service is one process with one thread. A statement
   that is being run holds every other client until it ends.
 - **No cancelling.** A CancelRequest is accepted and not acted on: a
-  statement that has begun runs to its end.
+  statement that has begun runs to its end, or to the end of the time
+  `-s` gives it.
+- **A time for a statement.** With `-s SECONDS` a statement that rayforce
+  has not answered in that time is given up: rayforce is told to stop it,
+  the client is told `FATAL: canceling statement due to statement timeout`
+  (SQLSTATE `57014`), and its connection is closed. PostgreSQL keeps the
+  session; here it cannot be kept, for the connection to rayforce went
+  with the statement and the service has no password to open another. The
+  other clients, held meanwhile, are served again. Without `-s` a
+  statement may take any time, and a rayforce that does not answer holds
+  every client.
+- **A time for an idle client.** With `-i SECONDS` a client that has sent
+  nothing and taken nothing for that long is told `FATAL: terminating
+  connection due to idle-session timeout` (SQLSTATE `57P05`) and let go.
+  It frees what a client that asked for a great result and does not read
+  it would hold for ever.
+- **Clients that do not log in.** At most 64 of the 256 may be connected
+  and yet to log in. One more, and the one of them that has waited longest
+  is disconnected, so that such clients cannot keep others out; a client
+  that has logged in is not let go for them.
+- **A message's size.** A message of more than `-m` megabytes, 256 unless
+  said, is refused by the length it claims (SQLSTATE `54000`) and the
+  client disconnected. A client holds 4096 prepared statements at most
+  (SQLSTATE `53400`).
 - **256 clients.** At most 256 clients are connected at once, which is as
   many IPC connections as a rayforce server serves. One more is told
   `FATAL: sorry, too many clients already` (SQLSTATE `53300`) and

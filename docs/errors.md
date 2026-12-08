@@ -153,7 +153,12 @@ behind it.
 | `28P01` | `password authentication failed` | rayforce refused the user or the password |
 | `08006` | `cannot connect to the rayforce server` | at login, rayforce could not be reached |
 | `08006` | `io: ...`, rayforce's own words | in a session, the client's connection to rayforce is gone |
-| `53300` | `sorry, too many clients already` | 256 clients are connected |
+| `53300` | `sorry, too many clients already` | 256 clients are connected, all of them logged in |
+| `28000` | `this server takes connections over TLS alone` | the service was started with `-r`, and the client did not ask for TLS |
+| `57014` | `canceling statement due to statement timeout; the connection is closed` | rayforce did not answer within the time `-s` gives a statement |
+| `57P05` | `terminating connection due to idle-session timeout` | the client sent and took nothing for the time `-i` gives it |
+| `54000` | `a message of 300000000 bytes is more than the 268435456 allowed` | a message larger than `-m` allows |
+| `53400` | `more than 4096 prepared statements are not kept` | Parse of one more named statement; an `ERROR`, the connection stays |
 | `08P01` | `invalid message`, `invalid Parse message` and the like | bytes that are no message of the protocol |
 | `08P01` | `a password was expected` | another message came where the password was due |
 | `08P01` | `invalid length of a message before login` | a message of more than 10000 bytes from a client that has not logged in |
@@ -181,14 +186,17 @@ reconnect.
 ### 53300: too many clients
 
 The 257th client is told before it has sent anything, and disconnected.
-Room returns as soon as one of the 256 leaves.
+Room returns as soon as one of the 256 leaves. Where some of the 256 have
+yet to log in, the one of them that has waited longest is disconnected
+instead, and the newcomer taken.
 
 ### Without a message
 
 Some connections are closed with nothing said:
 
 - A client that has not logged in within the time `-t` gives it, 60
-  seconds by default.
+  seconds by default; and the one that has waited longest to log in, when
+  a 65th such client connects.
 - A CancelRequest: it is read and closed, and the statement it names
   runs on.
 - Bytes sent in the clear behind a request for TLS, before the
