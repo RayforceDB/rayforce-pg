@@ -305,9 +305,14 @@ ORDER BY qty DESC, 1 LIMIT 3
 (select {from: Trades _c0: Sym _c1: Qty})) desc: _c1 asc: _c0 take: 3})
 ```
 
+Where a column is a number of one kind on one side and of another on the
+other (`integer` and `bigint`, either and `double precision`), the
+narrower side is made the wider; `text` of rayforce's two kinds is text.
+Anything else must be cast by hand.
+
 | Statement | Answer |
 | --- | --- |
-| `SELECT sym FROM trades UNION ALL SELECT qty FROM trades` | `42804` UNION types of column 1 cannot be matched |
+| `SELECT sym FROM trades UNION ALL SELECT qty FROM trades` | `42804` UNION types of column 1 cannot be matched: a cast on one side makes them one |
 | `SELECT sym FROM trades UNION ALL SELECT sym, qty FROM trades` | `42601` each UNION query must have the same number of columns |
 | `SELECT sym FROM trades UNION SELECT sym FROM trades` | `0A000` a set operation is not supported |
 
@@ -425,8 +430,11 @@ SELECT id FROM trades WHERE sym = ANY (ARRAY['AAPL', 'MSFT']);
 ```
 
 `IN` takes a list of expressions or a [subquery](#subqueries). `ANY` is
-taken with `=`, and an `ARRAY[...]` or a subquery, which is how drivers
-write a list.
+taken with `=`, and an `ARRAY[...]`, a subquery, or an array as drivers
+send a list: one parameter, `= ANY($1)`, in text (`'{1,2,3}'`) or in
+binary, of one dimension. Its elements are read as the type of what is
+compared with them; an array of nothing has nothing in it. Asked what
+the parameter is, the service says `text`.
 
 ### Subqueries
 
@@ -630,7 +638,9 @@ arguments is not supported.
 `transaction_timestamp()`, `statement_timestamp()` and `clock_timestamp()`
 are the time it is, a `timestamp`; `current_date` is its date, and
 `current_time` and `localtime` its time of day. The clock is rayforce's,
-in UTC: there is no time zone, and `SET TIME ZONE` changes nothing.
+in UTC: there is no time zone, and `SET TIME ZONE` changes nothing. It is
+read once for a statement: every `now()` in it, in each of its rows and
+subqueries, is the same instant, `clock_timestamp()` too.
 
 **Intervals.** `interval '1 day 02:03:04.5'`, `'90 minutes'::interval`,
 `interval '3 hours ago'`: weeks, days, hours, minutes, seconds,
@@ -658,9 +668,16 @@ WHERE ts > now() - interval '30 days'
 ```
 
 ```
-(select {from: Trades _c0: Sym _c1: (trunc 'month Ts) _c2: (as 'F64 (% (dow Day)
-7)) where: (> Ts (- (.time.utc) (as 'TIMESPAN 2592000000000000)))})
+((fn [_clk]
+   ((fn [_q0] (select {from: Trades _c0: Sym _c1: (trunc _q0 Ts)
+                       _c2: (as 'F64 (% (dow Day) 7))
+                       where: (> Ts (- _clk (as 'TIMESPAN 2592000000000000)))}))
+    'month))
+ (.time.utc))
 ```
+
+The clock is read once, outside, and so is the unit named: inside a
+`select` rayforce would take `'month` for a column of that name.
 
 | Statement | Answer |
 | --- | --- |
@@ -756,6 +773,13 @@ a column, and a value that cannot be converted to the column's type
 (`UPDATE trades SET day = qty`). So is the setting of a column named
 `from`, `where` or `by`, which rayforce's `update` reads as its own
 words: `0A000` UPDATE of a column named "where" is not supported.
+
+A value that is checked on its way to a narrower type (`v::smallint`, or
+`SET v = v + 1` of an `integer` column, whose sum is a `bigint`) is
+refused in a table with a column named `max`, `min`, `if`, `or`, `and`,
+`not`, `abs`, `as` or `raise`: the check calls rayforce's functions of
+those names, and rayforce would read the column. A constant that fits
+needs no check, and is taken.
 
 ## DELETE
 
@@ -1056,8 +1080,9 @@ construct and ends in "is not supported".
 - `LIKE` and `~` with a pattern that is neither a constant nor a
   parameter; a regular expression with brackets, classes or repetition.
 - A cast to a type or a conversion not listed under [Casts](#casts).
-- An interval of months or years, `INTERVAL '1' DAY` and `interval(3)`; a
-  bit-string constant, `NaN` and `Infinity`.
+- An interval of months or years, `INTERVAL '1' DAY` and `interval(3)`;
+  `timestamp(p)` of fewer than six digits and `time(p)` of fewer than
+  three, which would round; a bit-string constant, `NaN` and `Infinity`.
 - `date_trunc` to, and `extract` of, a unit not listed under
   [Dates and times](#dates-and-times); `age`, `to_char`, `date_bin`,
   `make_date` and `AT TIME ZONE`.
@@ -1081,6 +1106,10 @@ supported`.
 
 **Size.** An expression nested more than 400 deep, or a statement with
 more than 3000 tokens between two commas, is `54001`. A chain of 300
-additions is taken; one of 1000 is not.
+additions is taken; one of 1000 is not. The tokens are counted inside each
+pair of brackets apart, so the commas of `f(a, b) + f(a, b) + ...` end no
+run. Brackets go 200 deep, and a statement has at most 200 `UNION`s; more
+is `54001` as well. A result has at most 1600 columns, and so has a table
+(`54011`), as in PostgreSQL.
 
 [Errors](errors.md) has every SQLSTATE in one table.

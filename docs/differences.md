@@ -347,6 +347,23 @@ SELECT '2024-02-31'::date;
 -- rayforce-pg:  ERROR 22007: invalid input syntax for type date: "2024-02-31"
 ```
 
+What is computed is not held to the range as a constant is. A timestamp
+moved past it, or an interval grown past some 292 years, comes round to
+the other end with no error; and a `date` outside the range of a
+timestamp, which a date may be, is no timestamp: cast to one, moved by an
+interval or given to `date_trunc` or `extract(epoch ...)`, it answers
+wrongly.
+
+```sql
+SELECT timestamp '2026-07-11 00:00:00' + interval '100000 days';
+-- PostgreSQL:   2300-04-26 00:00:00
+-- rayforce-pg:  1715-10-06 00:25:26.290448
+
+SELECT date '2500-06-15'::timestamp;
+-- PostgreSQL:   2500-06-15 00:00:00
+-- rayforce-pg:  2292-04-10 23:47:16.854775
+```
+
 [Types](types.md#ranges) has the range of each type.
 
 ## There is no time zone, and an interval is a length of time

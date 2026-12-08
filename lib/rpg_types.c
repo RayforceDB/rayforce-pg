@@ -361,6 +361,55 @@ bool rpg_binary_text(uint32_t oid, const uint8_t *data, size_t len,
   };
   char s[64];
   size_t n = 0;
+  /* An array of one dimension, as its text: {1,2,"a b",NULL}. */
+  static const uint32_t arrays[][2] = {
+      {1000, RPG_OID_BOOL},  {1005, RPG_OID_INT2},   {1007, RPG_OID_INT4},
+      {1016, RPG_OID_INT8},  {1021, RPG_OID_FLOAT4}, {1022, RPG_OID_FLOAT8},
+      {1009, RPG_OID_TEXT},  {1015, RPG_OID_VARCHAR}, {1182, RPG_OID_DATE},
+      {1183, RPG_OID_TIME},  {1115, RPG_OID_TIMESTAMP}, {2951, RPG_OID_UUID},
+  };
+  for (size_t k = 0; k < sizeof arrays / sizeof *arrays; k++) {
+    if (arrays[k][0] != oid)
+      continue;
+    if (len < 12)
+      return false;
+    int64_t dims = load_be(data, 4), of = load_be(data + 8, 4);
+    int64_t count = 0;
+    if (dims < 0 || dims > 1 || (uint32_t)of != arrays[k][1] || len < 12 + (size_t)dims * 8)
+      return false;
+    if (dims == 1)
+      count = load_be(data + 12, 4);
+    size_t at = 12 + (size_t)dims * 8;
+    rpg_put_bytes(out, "{", 1);
+    for (int64_t i = 0; i < count; i++) {
+      if (len - at < 4)
+        return false;
+      int64_t size = (int32_t)load_be(data + at, 4);
+      at += 4;
+      rpg_put_bytes(out, ",", i ? 1 : 0);
+      if (size < 0) {
+        rpg_put_bytes(out, "NULL", 4);
+        continue;
+      }
+      if ((size_t)size > len - at)
+        return false;
+      rpg_buf_t one = {0};
+      bool ok = rpg_binary_text((uint32_t)of, data + at, (size_t)size, &one) && !one.oom;
+      rpg_put_bytes(out, "\"", ok ? 1 : 0);
+      for (size_t c = 0; ok && c < one.len; c++) {
+        if (one.data[c] == '"' || one.data[c] == '\\')
+          rpg_put_bytes(out, "\\", 1);
+        rpg_put_bytes(out, one.data + c, 1);
+      }
+      rpg_put_bytes(out, "\"", ok ? 1 : 0);
+      rpg_buf_free(&one);
+      if (!ok)
+        return false;
+      at += (size_t)size;
+    }
+    rpg_put_bytes(out, "}", 1);
+    return at == len;
+  }
   if (oid == RPG_OID_TEXT || oid == RPG_OID_VARCHAR || oid == RPG_OID_BPCHAR ||
       oid == RPG_OID_UNKNOWN) {
     if (memchr(data, 0, len) != NULL)

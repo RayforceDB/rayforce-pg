@@ -137,6 +137,9 @@ enum {
   MAX_KEYS = 8,       /* columns a subquery is tied to the query around it by */
   MAX_DEPTH = 400, /* of an expression inside another */
   MAX_RUN = 3000,  /* tokens of a statement between two commas */
+  MAX_NESTING = 200, /* brackets inside brackets */
+  MAX_SETOPS = 200,  /* UNION, INTERSECT and EXCEPT in one statement */
+  MAX_COLUMNS = 1600, /* of a table and of a result, as in PostgreSQL */
 };
 
 typedef struct {
@@ -369,6 +372,39 @@ static const char *agg_name(const PgQuery__Node *n) {
 
 static bool any_agg(PgQuery__Node **nodes, size_t n);
 
+/* Whether a function is called OVER a window anywhere in the expression. */
+static bool has_over(const PgQuery__Node *n) {
+  bool found = false;
+  if (n == NULL)
+    return false;
+  switch (n->node_case) {
+  case PG_QUERY__NODE__NODE_FUNC_CALL:
+    /* row_number() has its own form, and tells of what it cannot do */
+    found = n->func_call->over != NULL && n->func_call->n_funcname > 0 &&
+            strcmp(string_of(n->func_call->funcname[n->func_call->n_funcname - 1]),
+                   "row_number") != 0;
+    for (size_t i = 0; i < n->func_call->n_args && !found; i++)
+      found = has_over(n->func_call->args[i]);
+    return found;
+  case PG_QUERY__NODE__NODE_A_EXPR:
+    return has_over(n->a_expr->lexpr) || has_over(n->a_expr->rexpr);
+  case PG_QUERY__NODE__NODE_TYPE_CAST:
+    return has_over(n->type_cast->arg);
+  case PG_QUERY__NODE__NODE_COALESCE_EXPR:
+    for (size_t i = 0; i < n->coalesce_expr->n_args && !found; i++)
+      found = has_over(n->coalesce_expr->args[i]);
+    return found;
+  case PG_QUERY__NODE__NODE_CASE_EXPR:
+    found = has_over(n->case_expr->defresult);
+    for (size_t i = 0; i < n->case_expr->n_args && !found; i++)
+      found = has_over(n->case_expr->args[i]->case_when->result) ||
+              has_over(n->case_expr->args[i]->case_when->expr);
+    return found;
+  default:
+    return false;
+  }
+}
+
 /* Whether an aggregate is called anywhere in the expression. */
 static bool has_agg(const PgQuery__Node *n) {
   if (n == NULL)
@@ -535,6 +571,7 @@ static bool is_regproc(const PgQuery__TypeCast *c);
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
 static bool reads(tr_t *t, bool catalog);
 static int8_t sub_type(tr_t *t, const PgQuery__SelectStmt *s);
+static void emit_sub(tr_t *t, char *text);
 static bool inner_only(tr_t *t, const PgQuery__SelectStmt *s, PgQuery__Node *expr, bool as_where,
                        int8_t *type);
 
@@ -630,25 +667,26 @@ static const char *value_function(const PgQuery__Node *n) {
 /* CURRENT_DATE, LOCALTIME and the rest that tell the time, written with no
  * brackets: the Rayfall that answers one and its type, or NULL. The clock
  * is rayforce's, in UTC: a timestamp here carries no zone. */
+/* The time is read once for a statement, and is _clk all through it. */
 static const char *clock_function(const PgQuery__Node *n, int8_t *type) {
   if (n->node_case != PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION)
     return NULL;
   switch (n->sqlvalue_function->op) {
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_DATE:
     *type = RAY_DATE;
-    return "(as 'DATE (.time.utc))";
+    return "(as 'DATE _clk)";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME_N:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME_N:
     *type = RAY_TIME;
-    return "(as 'TIME (.time.utc))";
+    return "(as 'TIME _clk)";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP_N:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP_N:
     *type = RAY_TIMESTAMP;
-    return "(.time.utc)";
+    return "_clk";
   default:
     return NULL;
   }
@@ -734,6 +772,12 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (e->lexpr == NULL)
       return r; /* -x is of the type of x */
     int8_t l = type_of(t, e->lexpr);
+    /* what is taken from a date or a time, and is of no type of its own,
+     * is one more of them */
+    if (strcmp(op, "-") == 0 && (l == 0) != (r == 0) &&
+        (is_string_const(l ? e->rexpr : e->lexpr) ||
+         (l ? e->rexpr : e->lexpr)->node_case == PG_QUERY__NODE__NODE_PARAM_REF))
+      l = r = l ? l : r;
     if (strcmp(op, "-") == 0 && l == r && l == RAY_DATE)
       return RAY_I32; /* the days between */
     if (strcmp(op, "-") == 0 && l == r && (l == RAY_TIMESTAMP || l == RAY_TIME))
@@ -1306,6 +1350,21 @@ static void tr_like_pattern(tr_t *t, const char *p) {
 static char *const_text(const PgQuery__Node *n) {
   int fold = 0;
   n = uncast(n);
+  /* '%' || 'a' || '%', which is what an ORM's contains() is once its
+   * parameter has a value */
+  if (n->node_case == PG_QUERY__NODE__NODE_A_EXPR &&
+      n->a_expr->kind == PG_QUERY__A__EXPR__KIND__AEXPR_OP && n->a_expr->n_name == 1 &&
+      n->a_expr->lexpr != NULL && strcmp(string_of(n->a_expr->name[0]), "||") == 0) {
+    char *l = const_text(n->a_expr->lexpr), *r = const_text(n->a_expr->rexpr);
+    char *both = l != NULL && r != NULL ? malloc(strlen(l) + strlen(r) + 1) : NULL;
+    if (both != NULL) {
+      strcpy(both, l);
+      strcat(both, r);
+    }
+    free(l);
+    free(r);
+    return both;
+  }
   if (n->node_case == PG_QUERY__NODE__NODE_FUNC_CALL && n->func_call->n_args == 1 &&
       n->func_call->over == NULL) {
     const char *name = func_name(n->func_call);
@@ -1323,6 +1382,122 @@ static char *const_text(const PgQuery__Node *n) {
   return s;
 }
 
+/* The elements of an array written as text, {1,2,"a b",NULL}, as string
+ * constants: what a driver sends for a list. */
+typedef struct {
+  PgQuery__Node **items;
+  PgQuery__Node *nodes;
+  PgQuery__AConst *consts;
+  PgQuery__String *strings;
+  char *text; /* the elements, one after another */
+  size_t n;
+} array_t;
+
+static void array_free(array_t *a) {
+  free(a->items);
+  free(a->nodes);
+  free(a->consts);
+  free(a->strings);
+  free(a->text);
+  memset(a, 0, sizeof *a);
+}
+
+static bool array_items(tr_t *t, const char *s, array_t *a) {
+  size_t len = strlen(s), cap = len / 2 + 2;
+  while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\n'))
+    len--;
+  while (len > 0 && (*s == ' ' || *s == '\n'))
+    s++, len--;
+  a->items = calloc(cap, sizeof *a->items);
+  a->nodes = calloc(cap, sizeof *a->nodes);
+  a->consts = calloc(cap, sizeof *a->consts);
+  a->strings = calloc(cap, sizeof *a->strings);
+  a->text = malloc(len + cap + 1);
+  if (a->items == NULL || a->nodes == NULL || a->consts == NULL || a->strings == NULL ||
+      a->text == NULL) {
+    array_free(a);
+    return fail(t, RPG_OOM, "out of memory");
+  }
+  bool ok = len >= 2 && s[0] == '{' && s[len - 1] == '}';
+  char *w = a->text;
+  size_t i = 1;
+  while (ok && i < len - 1) {
+    while (i < len - 1 && s[i] == ' ')
+      i++;
+    char *start = w;
+    bool quoted = s[i] == '"';
+    if (quoted) {
+      for (i++; i < len - 1 && s[i] != '"'; i++) {
+        if (s[i] == '\\' && i + 1 < len - 1)
+          i++;
+        *w++ = s[i];
+      }
+      ok = i < len - 1; /* the closing quote */
+      i++;
+    } else {
+      for (; i < len - 1 && s[i] != ','; i++) {
+        ok = ok && s[i] != '{' && s[i] != '}' && s[i] != '"'; /* one dimension */
+        if (s[i] == '\\' && i + 1 < len - 1)
+          i++;
+        *w++ = s[i];
+      }
+      while (w > start && w[-1] == ' ')
+        w--;
+      ok = ok && w > start;
+    }
+    *w++ = '\0';
+    while (i < len - 1 && s[i] == ' ')
+      i++;
+    ok = ok && (i == len - 1 || (s[i] == ',' && i + 1 < len - 1));
+    i++;
+    if (!ok)
+      break;
+    static const PgQuery__Node node0 = PG_QUERY__NODE__INIT;
+    static const PgQuery__AConst const0 = PG_QUERY__A__CONST__INIT;
+    static const PgQuery__String string0 = PG_QUERY__STRING__INIT;
+    size_t k = a->n++;
+    a->strings[k] = string0;
+    a->strings[k].sval = start;
+    a->consts[k] = const0;
+    if (!quoted && (strcmp(start, "NULL") == 0 || strcmp(start, "null") == 0)) {
+      a->consts[k].isnull = true;
+    } else {
+      a->consts[k].val_case = PG_QUERY__A__CONST__VAL_SVAL;
+      a->consts[k].sval = &a->strings[k];
+    }
+    a->nodes[k] = node0;
+    a->nodes[k].node_case = PG_QUERY__NODE__NODE_A_CONST;
+    a->nodes[k].a_const = &a->consts[k];
+    a->items[k] = &a->nodes[k];
+  }
+  if (!ok) {
+    array_free(a);
+    return fail(t, "22P02", "malformed array literal: \"%s\"", s);
+  }
+  return true;
+}
+
+/* Whether `n` is string constants and parameters joined by ||, with a
+ * parameter among them: a pattern known when they have their values. The
+ * parameters are noted as text. */
+static bool pattern_of_params(tr_t *t, const PgQuery__Node *n) {
+  n = uncast(n);
+  if (n->node_case == PG_QUERY__NODE__NODE_PARAM_REF) {
+    free(capture(t, n, RAY_STR));
+    return !t->failed;
+  }
+  if (n->node_case != PG_QUERY__NODE__NODE_A_EXPR ||
+      n->a_expr->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || n->a_expr->n_name != 1 ||
+      n->a_expr->lexpr == NULL || strcmp(string_of(n->a_expr->name[0]), "||") != 0)
+    return false;
+  char *l = const_text(n->a_expr->lexpr), *r = const_text(n->a_expr->rexpr);
+  bool ok = (l != NULL || pattern_of_params(t, n->a_expr->lexpr)) &&
+            (r != NULL || pattern_of_params(t, n->a_expr->rexpr));
+  free(l);
+  free(r);
+  return ok;
+}
+
 /* LIKE, IN, BETWEEN and NULLIF: the forms of A_Expr that are no operator. */
 static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   const char *op = e->n_name == 1 ? string_of(e->name[0]) : "";
@@ -1335,6 +1510,14 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   case PG_QUERY__A__EXPR__KIND__AEXPR_LIKE:
   case PG_QUERY__A__EXPR__KIND__AEXPR_ILIKE:
     pattern = const_text(e->rexpr);
+    if (pattern == NULL && t->describe &&
+        uncast(e->rexpr)->node_case != PG_QUERY__NODE__NODE_PARAM_REF &&
+        pattern_of_params(t, e->rexpr))
+      pattern = strdup(""); /* described; run when the parameters have values */
+    if (t->failed) {
+      free(pattern);
+      return;
+    }
     if (pattern == NULL && uncast(e->rexpr)->node_case != PG_QUERY__NODE__NODE_PARAM_REF) {
       unsupported(t, "LIKE with a pattern that is not a constant");
       return;
@@ -1360,13 +1543,42 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   case PG_QUERY__A__EXPR__KIND__AEXPR_OP_ANY: /* x = ANY (ARRAY[...]) is x IN (...) */
   case PG_QUERY__A__EXPR__KIND__AEXPR_IN: {
     bool any = e->kind == PG_QUERY__A__EXPR__KIND__AEXPR_OP_ANY;
-    if (any ? e->rexpr->node_case != PG_QUERY__NODE__NODE_A_ARRAY_EXPR || strcmp(op, "=") != 0
-            : e->rexpr->node_case != PG_QUERY__NODE__NODE_LIST) {
-      unsupported(t, any ? "this ANY form" : "this IN form");
+    /* x = ANY ($1), x = ANY ('{1,2}'): the array a driver sends for a
+     * list, which is here as its text once the parameter has a value */
+    const PgQuery__Node *array = any && strcmp(op, "=") == 0 ? uncast(e->rexpr) : NULL;
+    if (array != NULL && array->node_case == PG_QUERY__NODE__NODE_PARAM_REF) {
+      emit(t, "(in ");
+      tr_expr(t, e->lexpr, 0);
+      emit(t, " ");
+      tr_param(t, array->param_ref, RAY_STR);
+      emit(t, ")");
       return;
     }
-    PgQuery__Node **items = any ? e->rexpr->a_array_expr->elements : e->rexpr->list->items;
-    size_t n_items = any ? e->rexpr->a_array_expr->n_elements : e->rexpr->list->n_items;
+    array_t made = {0};
+    if (array != NULL && is_string_const(array) &&
+        !array_items(t, array->a_const->sval->sval, &made))
+      return;
+    bool text = array != NULL && is_string_const(array);
+    if (!text && (any ? e->rexpr->node_case != PG_QUERY__NODE__NODE_A_ARRAY_EXPR ||
+                            strcmp(op, "=") != 0
+                      : e->rexpr->node_case != PG_QUERY__NODE__NODE_LIST)) {
+      unsupported(t, any ? "ANY of what is no array, or with an operator other than ="
+                         : "this IN form");
+      return;
+    }
+    PgQuery__Node **items = text  ? made.items
+                            : any ? e->rexpr->a_array_expr->elements
+                                  : e->rexpr->list->items;
+    size_t n_items = text  ? made.n
+                     : any ? e->rexpr->a_array_expr->n_elements
+                           : e->rexpr->list->n_items;
+    if (n_items == 0) {
+      /* in an array of nothing there is nothing */
+      if ((x = capture(t, e->lexpr, 0)) != NULL)
+        EMIT(t, "(and (nil? ", x, ") (not (nil? ", x, ")))");
+      array_free(&made);
+      break;
+    }
     /* Constants of one kind make a vector to look in; anything else is
      * compared one by one. */
     bool vector = n_items > 0;
@@ -1374,8 +1586,10 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
       vector = items[i]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
                !items[i]->a_const->isnull &&
                items[i]->a_const->val_case == items[0]->a_const->val_case;
-    if ((x = capture(t, e->lexpr, 0)) == NULL)
+    if ((x = capture(t, e->lexpr, 0)) == NULL) {
+      array_free(&made);
       return;
+    }
     /* A vector of uuids is cast as a whole from its strings. */
     bool guids = vector && lt == RAY_GUID && is_string_const(items[0]);
     emit(t, negated ? "(not " : "");
@@ -1400,6 +1614,7 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
     let_end(t, x, v);
     x = NULL;
     emit(t, negated ? ")" : "");
+    array_free(&made);
     break;
   }
 
@@ -1446,6 +1661,26 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
  * round or stop at the greatest. A NULL fits; rayforce's min is NULL only
  * of nothing but NULLs, and NULL is less than any bound. */
 static void emit_narrowed(tr_t *t, const char *x, int8_t from, int8_t to) {
+  /* The check is a function, and what it calls is read where it is run:
+   * among the columns of the query, where its max would be a column of
+   * that name. */
+  static const char *const used[] = {"if", "or", "and", "not", "max", "min", "abs", "raise", "as"};
+  for (size_t i = 0; i < sizeof used / sizeof *used; i++) {
+    bool shadowed = false;
+    for (int c = 0; t->table != NULL && c < t->table->ncols && !shadowed; c++)
+      shadowed = strcmp(t->table->cols[c].name, used[i]) == 0;
+    for (int k = 0; k < t->nsrcs && !shadowed; k++)
+      for (int c = 0; c < t->srcs[k].ncols && !shadowed; c++)
+        shadowed = strcmp(t->srcs[k].refs ? t->srcs[k].refs[c] : t->srcs[k].cols[c].name,
+                          used[i]) == 0;
+    if (shadowed) {
+      fail(t, RPG_UNSUPPORTED,
+           "a value made a narrower type beside a column named \"%s\" is not supported: "
+           "rayforce would read its own %s as the column",
+           used[i], used[i]);
+      return;
+    }
+  }
   if (to == RAY_F32) {
     /* an infinity stays one */
     EMIT(t, "((fn [_x] (if ((fn [_y] (and (> _y 3.4028235677973366e38) (<= _y "
@@ -1510,7 +1745,13 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
                (from == RAY_DATE && to == RAY_TIMESTAMP);
   bool narrower = (is_int(from) && is_int(to) && to < from) ||
                   (from == RAY_F64 && to == RAY_F32);
-  if (plain && narrower) {
+  /* a whole number written out is seen to fit, and needs no check */
+  const PgQuery__Node *lit = uncast(n);
+  bool fits = lit->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+              lit->a_const->val_case == PG_QUERY__A__CONST__VAL_IVAL &&
+              (to == RAY_I32 || (to == RAY_I16 && lit->a_const->ival->ival >= -32768 &&
+                                 lit->a_const->ival->ival <= 32767));
+  if (plain && narrower && !fits) {
     char *x = capture(t, n, 0);
     if (x != NULL)
       emit_narrowed(t, x, from, to);
@@ -1593,6 +1834,11 @@ static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
     unsupported(t, "this type");
   else if (to == RAY_TIMESPAN && c->type_name->n_typmods > 0)
     unsupported(t, "an interval of named fields or of a precision");
+  else if ((to == RAY_TIMESTAMP || to == RAY_TIME) && c->type_name->n_typmods > 0 &&
+           c->type_name->typmods[0]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+           c->type_name->typmods[0]->a_const->val_case == PG_QUERY__A__CONST__VAL_IVAL &&
+           c->type_name->typmods[0]->a_const->ival->ival < (to == RAY_TIME ? 3 : 6))
+    unsupported(t, "a time or timestamp rounded to fewer digits than it is kept to");
   else
     tr_convert(t, c->arg, to);
 }
@@ -1683,7 +1929,13 @@ static void tr_date_part(tr_t *t, const char *fn, const char *unit, const PgQuer
     for (size_t i = 0; i < sizeof floors / sizeof *floors; i++) {
       if (strcmp(low, floors[i]) != 0)
         continue;
-      EMIT(t, "(trunc '", low, " ", open);
+      /* named outside the select: in one, a quoted name that a column
+       * has is that column */
+      char quoted[20];
+      snprintf(quoted, sizeof quoted, "'%s", low);
+      emit(t, "(trunc ");
+      emit_sub(t, strdup(quoted));
+      EMIT(t, " ", open);
       tr_expr(t, arg, RAY_TIMESTAMP);
       EMIT(t, close, ")");
       return;
@@ -1787,7 +2039,7 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
     return;
   }
   if (is_now(f, name)) {
-    emit(t, "(.time.utc)");
+    emit(t, "_clk");
     return;
   }
   if (strcmp(name, "to_timestamp") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
@@ -1795,6 +2047,17 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
     emit(t, "(as 'TIMESTAMP (as 'I64 (* (- ");
     tr_expr(t, f->args[0], 0);
     emit(t, is_int(arg) ? " 946684800) 1000000000)))" : " 946684800) 1e9)))");
+    return;
+  }
+  if ((strcmp(name, "date_trunc") == 0 || strcmp(name, "extract") == 0 ||
+       strcmp(name, "date_part") == 0) &&
+      f->n_args == 2 && t->describe &&
+      uncast(f->args[0])->node_case == PG_QUERY__NODE__NODE_PARAM_REF) {
+    /* the unit is a parameter: described as of any unit, and run when it
+     * has its value */
+    free(capture(t, uncast(f->args[0]), RAY_STR));
+    if (!t->failed)
+      tr_date_part(t, name, "hour", f->args[1]);
     return;
   }
   if ((strcmp(name, "date_trunc") == 0 || strcmp(name, "extract") == 0 ||
@@ -1830,8 +2093,10 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
     return;
   }
 refused:
-  fail(t, RPG_UNSUPPORTED, "function %s with these arguments is not supported",
-       name);
+  if (f->over != NULL)
+    unsupported(t, "a window function");
+  else
+    fail(t, RPG_UNSUPPORTED, "function %s with these arguments is not supported", name);
 }
 
 /* `hint` is the type the constant stands next to, 0 for none. */
@@ -2110,14 +2375,24 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
      * count on, past the day or before it */
     bool round = sum && ((lt == RAY_TIME && (rt ? rt : rh) == RAY_TIMESPAN) ||
                          (rt == RAY_TIME && (lt ? lt : lh) == RAY_TIMESPAN));
-    emit(t, round ? "(as 'TIME (% (as 'I64 (" : "(");
+    if (round) {
+      /* in milliseconds of 64 bits: a time has 32, and so few hours */
+      bool first = lt == RAY_TIME;
+      EMIT(t, "(as 'TIME (% (", map[i][1], first ? " (as 'I64 " : " (div (as 'I64 ");
+      tr_expr(t, e->lexpr, lh);
+      emit(t, first ? ") (div (as 'I64 " : ") 1000000) (as 'I64 ");
+      tr_expr(t, e->rexpr, rh);
+      emit(t, first ? ") 1000000)) 86400000))" : ")) 86400000))");
+      return;
+    }
+    emit(t, "(");
     emit(t, map[i][1]);
     emit(t, wide ? " " : "");
     emit(t, wide ? wide : " ");
     tr_expr(t, e->lexpr, lh);
     emit(t, wide ? ") " : " ");
     tr_expr(t, e->rexpr, rh);
-    emit(t, round ? ")) 86400000))" : ")");
+    emit(t, ")");
     return;
   }
   fail(t, RPG_UNSUPPORTED, "operator %s is not supported", op);
@@ -2489,6 +2764,8 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
 static bool outs_add(tr_t *t, outs_t *o, const char *name,
                      const PgQuery__Node *n, const col_t *column) {
   char key[24];
+  if (o->n >= MAX_COLUMNS)
+    return fail(t, "54011", "target lists can have at most %d entries", MAX_COLUMNS);
   snprintf(key, sizeof key, " _c%d: ", o->n);
   emit(t, key);
   size_t at = t->out.len;
@@ -3458,16 +3735,56 @@ static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
    * of one type; sorted and cut by the names and places of its outputs. */
   if (s->op == PG_QUERY__SET_OPERATION__SETOP_UNION && s->all) {
     outs_t right = {0};
-    emit(t, "(select {from: (union-all ");
+    rpg_buf_t query = swap_out(t, (rpg_buf_t){0});
     tr_query(t, s->larg, o);
-    emit(t, " ");
+    rpg_buf_t lside = swap_out(t, (rpg_buf_t){0});
     tr_query(t, s->rarg, &right);
-    emit(t, ")");
+    rpg_buf_t rside = swap_out(t, query);
     if (!t->failed && right.n != o->n)
       fail(t, RPG_SYNTAX, "each UNION query must have the same number of columns");
+    /* Numbers of two kinds are made the wider, and text of two kinds
+     * text, on the side that is not: as PostgreSQL does. */
+    int8_t *to = calloc((size_t)o->n + 1, 1);
+    bool lcast = false, rcast = false;
+    if (to == NULL)
+      fail(t, RPG_OOM, "out of memory");
+    for (int i = 0; i < o->n && !t->failed; i++) {
+      int8_t l = o->types[i], r = right.types[i];
+      to[i] = l == r                         ? l
+              : is_int(l) && is_int(r)       ? RAY_I64
+              : is_number(l) && is_number(r) ? RAY_F64
+              : is_text(l) && is_text(r)     ? RAY_STR
+                                             : 0;
+      if (l != r && to[i] == 0)
+        fail(t, "42804",
+             "UNION types of column %d cannot be matched: a cast on one side makes them one",
+             i + 1);
+      lcast = lcast || l != to[i];
+      rcast = rcast || r != to[i];
+    }
+    emit(t, "(select {from: (union-all ");
+    for (int side = 0; side < 2 && !t->failed; side++) {
+      const int8_t *was = side ? right.types : o->types;
+      bool cast = side ? rcast : lcast;
+      emit(t, side ? " " : "");
+      emit(t, cast ? "(select {from: " : "");
+      emit_buf(t, side ? &rside : &lside);
+      for (int i = 0; cast && i < o->n; i++) {
+        char col[64];
+        if (was[i] == to[i])
+          snprintf(col, sizeof col, " _c%d: _c%d", i, i);
+        else
+          snprintf(col, sizeof col, " _c%d: (as %s _c%d)", i, type_symbol(to[i]), i);
+        emit(t, col);
+      }
+      emit(t, cast ? "})" : "");
+    }
+    emit(t, ")");
     for (int i = 0; i < o->n && !t->failed; i++)
-      if (o->types[i] != right.types[i])
-        fail(t, "42804", "UNION types of column %d cannot be matched", i + 1);
+      o->types[i] = to[i];
+    free(to);
+    rpg_buf_free(&lside);
+    rpg_buf_free(&rside);
     outs_free(&right);
     tr_sort(t, s, o, false, true);
     tr_limit(t, s);
@@ -3489,6 +3806,10 @@ static void tr_body(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
       : s->n_from_clause > 2 ? "more than two items in FROM"
       : s->n_from_clause == 2 && s->where_clause == NULL ? "CROSS JOIN"
                                                          : NULL;
+  for (size_t i = 0; i < s->n_target_list && refused == NULL; i++)
+    if (s->target_list[i]->node_case == PG_QUERY__NODE__NODE_RES_TARGET &&
+        has_over(s->target_list[i]->res_target->val))
+      refused = "a window function";
   if (refused != NULL) {
     unsupported(t, refused);
     return;
@@ -3847,7 +4168,7 @@ static char *decorrelate(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o,
   for (size_t i = 0; i < s->n_target_list; i++)
     if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
         s->target_list[i]->res_target->val == NULL ||
-        agg_name(s->target_list[i]->res_target->val) != NULL)
+        has_agg(s->target_list[i]->res_target->val))
       return NULL; /* an aggregate is a row whatever it counts */
   bool all = w->node_case == PG_QUERY__NODE__NODE_BOOL_EXPR &&
              w->bool_expr->boolop == PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR;
@@ -3944,6 +4265,8 @@ static bool tr_joined(tr_t *t, const PgQuery__SubLink *l) {
               s->limit_count->a_const->val_case != PG_QUERY__A__CONST__VAL_IVAL ||
               s->limit_count->a_const->ival->ival < 1))
     return false;
+  /* LIMIT 2 of two rows is two rows still, where one value is asked for */
+  cut = cut && (exists || in || s->limit_count->a_const->ival->ival == 1);
   for (size_t i = 0; i < s->n_target_list; i++)
     if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
         s->target_list[i]->res_target->val == NULL ||
@@ -4309,6 +4632,10 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
       : c->relation->relpersistence[0] != 'p'  ? "a temporary or unlogged table"
       : c->n_table_elts == 0                   ? "a table with no columns"
                                                : NULL;
+  if (c->n_table_elts > MAX_COLUMNS) {
+    fail(t, "54011", "tables can have at most %d columns", MAX_COLUMNS);
+    return;
+  }
   if (refused != NULL) {
     unsupported(t, refused);
     return;
@@ -4901,10 +5228,14 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
   }
 }
 
-/* Whether `sql` has a run of more than MAX_RUN tokens with no comma or
- * semicolon in it. An expression is no deeper than it has tokens, and the
- * parser, which follows one down on the stack as this translator does,
- * has no limit of its own. */
+/* Whether `sql` may be deeper than the stack is: the parser, which follows
+ * a statement down on the stack as this translator does, has no limit of
+ * its own. An expression is no deeper than it has tokens, so a run of more
+ * than MAX_RUN of them with no comma or semicolon between is too long:
+ * counted inside each pair of brackets apart, a bracketed part for one
+ * token, since a comma in f(a, b) ends no run of what stands around it.
+ * Brackets go MAX_NESTING deep, and a statement has MAX_SETOPS set
+ * operations, which nest though commas stand between them. */
 static bool too_long_a_run(const char *sql) {
   PgQueryScanResult scanned = pg_query_scan(sql);
   PgQuery__ScanResult *scan =
@@ -4912,13 +5243,26 @@ static bool too_long_a_run(const char *sql) {
           ? pg_query__scan_result__unpack(NULL, scanned.pbuf.len,
                                           (const uint8_t *)scanned.pbuf.data)
           : NULL;
-  size_t run = 0;
+  size_t run[MAX_NESTING + 1] = {0}, setops = 0;
+  int depth = 0;
   bool too = false;
   for (size_t i = 0; scan != NULL && i < scan->n_tokens && !too; i++) {
     int k = scan->tokens[i]->token;
-    run = k == PG_QUERY__TOKEN__ASCII_44 || k == PG_QUERY__TOKEN__ASCII_59 ? 0
-                                                                           : run + 1;
-    too = run > MAX_RUN;
+    if (k == PG_QUERY__TOKEN__ASCII_40 || k == PG_QUERY__TOKEN__ASCII_91) {
+      too = ++run[depth] > MAX_RUN || ++depth > MAX_NESTING;
+      if (!too)
+        run[depth] = 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_41 || k == PG_QUERY__TOKEN__ASCII_93) {
+      depth -= depth > 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_44) {
+      run[depth] = 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_59 && depth == 0) {
+      run[0] = setops = 0;
+    } else {
+      setops += k == PG_QUERY__TOKEN__UNION || k == PG_QUERY__TOKEN__INTERSECT ||
+                k == PG_QUERY__TOKEN__EXCEPT;
+      too = ++run[depth] > MAX_RUN || setops > MAX_SETOPS;
+    }
   }
   if (scan != NULL)
     pg_query__scan_result__free_unpacked(scan, NULL);
@@ -4940,8 +5284,10 @@ rpg_parsed_t *rpg_sql_parse(const char *sql, rpg_sql_t *out) {
     return NULL;
   }
   if (too_long_a_run(sql)) {
-    fail(&t, "54001", "an expression of more than %d tokens is not supported",
-         MAX_RUN);
+    fail(&t, "54001",
+         "a statement of more than %d tokens with no comma between, of brackets more "
+         "than %d deep, or of more than %d set operations is not supported",
+         MAX_RUN, MAX_NESTING, MAX_SETOPS);
     free(p);
     return NULL;
   }
@@ -5050,6 +5396,12 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
       /* the subqueries of its expressions are run before the statement */
       rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
       emit_with_subs(&t, (char *)body.data, &subs);
+      rpg_put_bytes(&t.out, "", 1);
+      rpg_buf_free(&body);
+    }
+    if (!t.failed && !t.out.oom && strstr((char *)t.out.data, "_clk") != NULL) {
+      rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
+      EMIT(&t, "((fn [_clk] ", (char *)body.data, ") (.time.utc))");
       rpg_put_bytes(&t.out, "", 1);
       rpg_buf_free(&body);
     }

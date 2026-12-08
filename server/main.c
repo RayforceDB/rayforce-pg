@@ -212,9 +212,27 @@ static ray_t *catalog_set(const rpg_schema_t *schema) {
 
 /* Evaluate a translated statement where its tables are: the catalog's
  * here, rayforce's there. */
+static void on_alarm(int sig) {
+  (void)sig;
+  ray_request_interrupt();
+}
+
 static ray_t *evaluate(client_t *c, const rpg_sql_t *stmt) {
-  if (stmt->catalog)
-    return ray_eval_str(stmt->rayfall);
+  if (stmt->catalog) {
+    /* run here, where nothing else is while it does: it has as long as
+     * rayforce has to answer */
+    ray_clear_interrupt();
+    alarm((unsigned)statement_seconds);
+    ray_t *res = ray_eval_str(stmt->rayfall);
+    alarm(0);
+    bool late = ray_interrupted();
+    ray_clear_interrupt();
+    if (late && RAY_IS_ERR(res)) {
+      ray_error_free(res);
+      return ray_error("limit", "[57014] canceling statement due to statement timeout");
+    }
+    return res;
+  }
   ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
   ray_t *res = ask(c->ipc, src);
   ray_release(src);
@@ -1103,8 +1121,11 @@ static ssize_t client_send(client_t *c, const uint8_t *buf, size_t len) {
 static bool client_read(client_t *c) {
   uint8_t chunk[65536];
   ssize_t n;
+  int turns = 0;
   c->want = 0;
-  /* TLS holds what it has decrypted where poll cannot see it: take it all. */
+  /* TLS holds what it has decrypted where poll cannot see it: take it, but
+   * no more in one turn than leaves the others theirs; the loop comes back
+   * for what is left. */
   do {
     n = client_recv(c, chunk, sizeof chunk);
     if (n == 0 ||
@@ -1115,7 +1136,7 @@ static bool client_read(client_t *c) {
       rpg_put_bytes(&c->in, chunk, (size_t)n);
       client_process(c);
     }
-  } while (n > 0 && c->ssl != NULL && !c->closing && !held(c));
+  } while (n > 0 && c->ssl != NULL && !c->closing && !held(c) && ++turns < 16);
   return !c->in.oom && !c->out.oom;
 }
 
@@ -1123,8 +1144,15 @@ static bool client_read(client_t *c) {
 static bool client_write(client_t *c) {
   while (c->sent < c->out.len) {
     ssize_t n = client_send(c, c->out.data + c->sent, c->out.len - c->sent);
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      /* what it has taken is kept no longer */
+      if (c->sent >= HELD_BYTES) {
+        memmove(c->out.data, c->out.data + c->sent, c->out.len - c->sent);
+        c->out.len -= c->sent;
+        c->sent = 0;
+      }
       return true;
+    }
     if (n < 0 && errno != EINTR)
       return false;
     if (n > 0) {
@@ -1295,6 +1323,7 @@ int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, on_stop);
   signal(SIGINT, on_stop);
+  signal(SIGALRM, on_alarm);
   char *rt_argv[] = {argv[0], "-c", "1", NULL};
   ray_runtime_t *rt = ray_runtime_create(3, rt_argv);
   ray_poll_t *rpoll = ray_poll_create();
@@ -1327,12 +1356,26 @@ int main(int argc, char **argv) {
     bool waiting = false;
     for (int i = 0; i < MAX_CLIENTS && !waiting; i++)
       waiting = clients[i].fd >= 0 && (clients[i].state != ST_READY || idle_seconds > 0);
-    if (poll(fds, MAX_CLIENTS + 1, waiting ? 1000 : -1) < 0) {
+    /* What TLS has decrypted and a turn left unread is not seen by poll. */
+    bool unread[MAX_CLIENTS], any_unread = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+      const client_t *c = &clients[i];
+      unread[i] = c->fd >= 0 && c->ssl != NULL && c->state != ST_STARTUP && !c->closing &&
+                  !held(c) && SSL_pending(c->ssl) > 0;
+      any_unread = any_unread || unread[i];
+    }
+    if (poll(fds, MAX_CLIENTS + 1, any_unread ? 0 : waiting ? 1000 : -1) < 0) {
       if (errno == EINTR)
         continue;
       perror("rayforce-pg: poll");
       return 1;
     }
+    for (int i = 0; i < MAX_CLIENTS; i++)
+      if (unread[i])
+        fds[i + 1].revents |= POLLIN;
+    /* Who has waited too long is judged by the time before the others are
+     * served: what a client sent while one of them was is yet to be read. */
+    time_t now = time(NULL);
     for (int i = 0; i < MAX_CLIENTS; i++) {
       client_t *c = &clients[i];
       if (c->fd < 0 || fds[i + 1].revents == 0)
@@ -1348,12 +1391,12 @@ int main(int argc, char **argv) {
         alive = client_write(c);
       /* It has taken what was held: on with what it sent meanwhile, which
        * is here or, under TLS, where poll does not see it. */
-      while (alive && !c->closing && !held(c)) {
+      for (int turns = 0; alive && !c->closing && !held(c); turns++) {
         size_t before = c->in.len;
         if (before > 0)
           client_process(c);
         bool more = c->in.len != before;
-        if (c->ssl != NULL && c->state != ST_STARTUP && SSL_pending(c->ssl) > 0) {
+        if (turns < 4 && c->ssl != NULL && c->state != ST_STARTUP && SSL_pending(c->ssl) > 0) {
           alive = client_read(c);
           more = true;
         }
@@ -1364,7 +1407,6 @@ int main(int argc, char **argv) {
       if (!alive)
         client_close(c);
     }
-    time_t now = time(NULL);
     for (int i = 0; i < MAX_CLIENTS; i++)
       if (clients[i].fd >= 0 && clients[i].state != ST_READY &&
           now - clients[i].since > login_seconds)

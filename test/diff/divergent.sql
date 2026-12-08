@@ -66,3 +66,8 @@ SELECT id, (SELECT max(u.qty) + 1 FROM trades u WHERE u.sym = t.sym) FROM trades
 # Two rows of such a subquery for one key are refused though no row of the
 # query asks for that key.
 SELECT id, (SELECT u.id FROM trades u WHERE u.sym = t.sym) FROM trades t WHERE sym = 'IBM'
+# EXISTS of an aggregate, true whatever it counts, is refused where it
+# names the row around it.
+SELECT id FROM trades t WHERE EXISTS (SELECT count(*) + 1 FROM syms s WHERE s.sym = t.sym) ORDER BY id
+# A timestamp is not rounded to fewer digits.
+SELECT ts::timestamp(0) FROM trades WHERE id = 5

@@ -257,8 +257,10 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   the 256 that macOS gives by default.
 - The service keeps a whole result in memory while it sends it: a million
   rows of four columns take some 100 MB.
-- An expression nested more than 400 deep, or of more than 3000 tokens
-  with no comma between them, is refused with SQLSTATE `54001`.
+- An expression nested more than 400 deep, of more than 3000 tokens with
+  no comma between them, of brackets more than 200 deep or of more than
+  200 `UNION`s is refused with SQLSTATE `54001`; a result or a table of
+  more than 1600 columns with `54011`.
 
 ## Where it differs from PostgreSQL
 

@@ -273,3 +273,29 @@ SELECT id FROM trades t WHERE (SELECT count(*) FROM trades u WHERE u.sym = t.sym
 SELECT s.name, (SELECT count(*) FROM trades t WHERE t.sym = s.sym) AS n FROM syms s WHERE (SELECT count(*) FROM trades t WHERE t.sym = s.sym) > 0 ORDER BY n DESC, s.name LIMIT 2
 SELECT DISTINCT (SELECT s.name FROM syms s WHERE s.sym = t.sym) AS name FROM trades t WHERE ok ORDER BY name
 SELECT id, CASE WHEN EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.day = t.day AND u.id <> 1) THEN 'pair' ELSE 'one' END FROM trades t ORDER BY id
+# The time is one all through a statement.
+SELECT (SELECT now()) = now(), now() IN (SELECT now() FROM trades), now() = current_timestamp
+SELECT count(*) FROM (SELECT DISTINCT now() AS n FROM trades) x
+SELECT count(*) FROM trades a JOIN trades b ON a.id = b.id WHERE now() - interval '1 hour' = now() - interval '60 minutes'
+WITH c AS (SELECT now() AS n) SELECT count(*) FROM c WHERE n = now()
+SELECT count(*) FROM trades WHERE now() = now() AND current_date = now()::date
+# A time goes round midnight however long the interval.
+SELECT time '10:00' + interval '500 hours', time '10:00' + interval '590 hours', time '10:00' + interval '600 hours', time '10:00' - interval '25 days', interval '700 hours 5 minutes' + time '10:00'
+SELECT k, t + interval '30 days', t - interval '30 days 1 second' FROM edge WHERE k < 6 ORDER BY k
+# date_trunc where a column is named as a unit is.
+SELECT id, date_trunc('day', ts) + interval '1 hour', date_trunc('day', ts) = day, ts - date_trunc('day', ts) FROM trades ORDER BY id
+SELECT max(date_trunc('day', ts)), min(date_trunc('hour', ts - interval '10 hours')) FROM trades
+SELECT day, count(*) FROM trades WHERE date_trunc('day', ts) = day::timestamp GROUP BY day ORDER BY day
+SELECT date_trunc('month', ts) AS m, count(*) FROM trades GROUP BY date_trunc('month', ts) ORDER BY m
+# What is taken from a timestamp or a date and has no type is one more.
+SELECT timestamp '2026-07-11 10:00:00' - '2026-07-10 10:00:00' = interval '24 hours', date '2026-07-11' - '2026-07-10'
+# A list as an array in text, as drivers send one.
+SELECT id FROM trades WHERE id = ANY ('{1,2,9}') AND sym = ANY ('{AAPL,"MSFT"}'::text[]) ORDER BY id
+SELECT id FROM trades WHERE id = ANY ('{}'::bigint[]) OR NOT (qty = ANY ('{100, 250}')) ORDER BY id
+SELECT id FROM trades WHERE day = ANY ('{2026-07-10}'::date[]) AND px = ANY ('{190.25,1.5,410}') ORDER BY id
+# A pattern put together of constants.
+SELECT id FROM trades WHERE sym LIKE '%' || 'A' || '%' AND sym NOT LIKE 'M' || '%' ORDER BY id
+# UNION ALL of numbers of two kinds.
+SELECT id FROM trades WHERE id < 3 UNION ALL SELECT 7::int UNION ALL SELECT 8::smallint ORDER BY 1
+SELECT px FROM trades WHERE id = 1 UNION ALL SELECT 0 UNION ALL SELECT qty FROM trades WHERE id = 2 ORDER BY 1
+SELECT 'n' AS kind, lot FROM syms UNION ALL SELECT sym, qty FROM trades WHERE id = 1 ORDER BY 2, 1
