@@ -53,6 +53,25 @@ may take from the others.
 
 ### Bug fixes
 
+- **A long statement can no longer stop the service.** A chain such as
+  `f(1, 1) + f(1, 1) + ...` of twenty thousand terms, as many `UNION ALL`s,
+  or `(SELECT 1, (SELECT 1, ...` nested fifteen hundred deep overflowed the
+  stack: a comma in a bracket began the count of tokens anew. They are
+  refused with `54001`, as are brackets more than 200 deep and more than
+  200 set operations in a statement.
+- **A result or a table of more than 1600 columns is refused** (`54011`).
+  One of 4096 stopped rayforce, and with it lost what it held in memory.
+- **`-s` holds for statements of the catalog.** They are run in the
+  service, and had any time and any memory: a join of `pg_attribute` to
+  itself four times took the service down.
+- **A client under TLS that sends without end no longer holds the
+  others.** What it had sent was read to its end before anyone else was
+  served.
+- **Answers a client has taken are no longer kept.** Of a row of answers
+  read slowly but steadily, all that was sent stayed in memory until the
+  last was.
+- **`-i` no longer lets go a client that has just asked.** What it sent
+  while another's statement was waited for was unread when it was judged.
 - **Clients that do not log in can no longer keep others out.** 256 idle
   connections, with no password, filled the service for a minute. At most
   64 may now be yet to log in: one more, and the one that has waited
