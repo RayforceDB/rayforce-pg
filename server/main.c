@@ -949,6 +949,8 @@ static void on_msg(client_t *c, const rpg_msg_t *m) {
     if (h < 0)
       login_failed(c, h);
   } else if (c->state == ST_READY && m->type == 'Q' && text != NULL) {
+    if (c->skip)
+      return; /* as any other message is, until Sync */
     drop_portals(c);
     on_query(c, text);
   } else if (c->state == ST_PASSWORD) {

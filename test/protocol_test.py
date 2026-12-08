@@ -106,6 +106,41 @@ assert kinds == "TDCZ" and bodies[2] == b"SHOW\0", (kinds, bodies[2])
 kinds, bodies = answer(sock, query(b"CREATE TABLE count (a int)"))
 assert kinds == "EZ" and code(bodies[0]) == "42710" and b"domain" not in bodies[0], bodies[0]
 
+# DEALLOCATE as a prepared statement: described, bound and run.
+answer(sock, parse(b"gone", b"SELECT 1"), SYNC)
+kinds, bodies = answer(sock, parse(b"d", b"DEALLOCATE gone"), describe(b"S", b"d"),
+                       bind(b"", b"d"), execute(b"", 0), SYNC)
+assert kinds == "1tn2CZ" and bodies[4] == b"DEALLOCATE\0", (kinds, bodies)
+fails(sock, "26000", bind(b"", b"gone"))
+answer(sock, close(b"S", b"d"), SYNC)
+
+# Describing a portal does not run a statement that writes: Execute does.
+answer(sock, query(b"CREATE TABLE once (a int)"))
+kinds, bodies = answer(sock, parse(b"", b"INSERT INTO once VALUES (1) RETURNING a"),
+                       bind(b"", b""), describe(b"P", b""), SYNC)
+assert kinds == "12TZ", kinds
+kinds, bodies = answer(sock, query(b"SELECT count(*) FROM once"))
+assert kinds == "TDCZ" and bodies[1].endswith(b"0"), bodies[1]
+kinds, bodies = answer(sock, parse(b"", b"INSERT INTO once VALUES (1) RETURNING a"),
+                       bind(b"", b""), describe(b"P", b""), execute(b"", 0), SYNC)
+assert kinds == "12TDCZ" and bodies[4] == b"INSERT 0 1\0", (kinds, bodies)
+kinds, bodies = answer(sock, query(b"SELECT count(*) FROM once"))
+assert bodies[1].endswith(b"1"), bodies[1]
+answer(sock, query(b"DROP TABLE once"))
+
+# After an error everything is passed over until Sync, a Query too.
+kinds, bodies = answer(sock, parse(b"", b"SELEC"), query(b"CREATE TABLE never (a int)"), SYNC)
+assert kinds == "EZ", kinds
+kinds, bodies = answer(sock, query(b"SELECT * FROM never"))
+assert kinds == "EZ" and code(bodies[0]) == "42P01", bodies[0]
+
+# A parameter in the ON of an outer join is one of the statement's.
+kinds, bodies = answer(sock, parse(b"", b"SELECT a.id FROM trades a LEFT JOIN trades b "
+                                        b"ON a.id = b.id AND b.id > $1 ORDER BY a.id"),
+                       describe(b"S", b""), bind(b"", b"", [b"100"]), execute(b"", 0), SYNC)
+assert kinds[:3] == "1tT" and kinds[-2:] == "CZ" and "E" not in kinds, kinds
+assert bodies[1][:2] == struct.pack("!H", 1), bodies[1]
+
 # Statements that give no rows, and the empty one.
 kinds, bodies = answer(sock, parse(b"", b"CREATE TABLE proto (g uuid, n int)"),
                        describe(b"S", b""), bind(b"", b""), describe(b"P", b""),
