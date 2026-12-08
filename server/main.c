@@ -94,6 +94,7 @@ typedef struct {
 typedef struct {
   int fd; /* -1: free slot */
   time_t since; /* when it connected */
+  time_t active; /* when a byte last came from it, or went to it */
   SSL *ssl;   /* NULL: the connection is not encrypted */
   short want; /* what TLS waits for, POLLIN or POLLOUT, to go on; 0: nothing */
   int state;
@@ -113,6 +114,17 @@ typedef struct {
 static client_t clients[MAX_CLIENTS];
 static char ray_host[256];
 static uint16_t ray_port;
+static long statement_seconds; /* how long rayforce has to answer; 0: for ever */
+static long idle_seconds;      /* how long a client may say and take nothing; 0: for ever */
+static long max_msg = RPG_MAX_MSG; /* bytes of the largest message taken after login */
+static bool require_tls;
+
+/* Send to rayforce and wait for the answer, no longer than a statement may
+ * take. When the time is up rayforce is told to stop, and closes the
+ * connection: the error says "timed out". */
+static ray_t *ask(int64_t ipc, ray_t *q) {
+  return ray_ipc_send_timeout(ipc, q, statement_seconds * 1000);
+}
 
 /* ---- Schema ---- */
 
@@ -145,7 +157,7 @@ static void schema_free(rpg_schema_t *s) {
 static ray_t *schema_fetch(int64_t ipc, rpg_schema_t *out) {
   memset(out, 0, sizeof *out);
   ray_t *q = ray_str(SCHEMA_QUERY, sizeof SCHEMA_QUERY - 1);
-  ray_t *r = ray_ipc_send(ipc, q);
+  ray_t *r = ask(ipc, q);
   ray_release(q);
   if (RAY_IS_ERR(r))
     return r;
@@ -204,7 +216,7 @@ static ray_t *evaluate(client_t *c, const rpg_sql_t *stmt) {
   if (stmt->catalog)
     return ray_eval_str(stmt->rayfall);
   ray_t *src = ray_str(stmt->rayfall, strlen(stmt->rayfall));
-  ray_t *res = ray_ipc_send(c->ipc, src);
+  ray_t *res = ask(c->ipc, src);
   ray_release(src);
   return res;
 }
@@ -283,6 +295,14 @@ static void put_ray_error(client_t *c, ray_t *err) {
     ray_error_free(err);
     return;
   }
+  if (statement_seconds > 0 && text != NULL && strstr(text, "timed out") != NULL) {
+    /* rayforce has closed the connection, and with it this client's
+     * session: there is no password here to open another with */
+    c->ipc = -1;
+    fatal(c, "57014", "canceling statement due to statement timeout; the connection is closed");
+    ray_error_free(err);
+    return;
+  }
   snprintf(msg, sizeof msg, "%s%s%s", ray_err_code(err), text ? ": " : "",
            text ? text : "");
   /* An error of input and output may be the connection to rayforce gone:
@@ -291,7 +311,7 @@ static void put_ray_error(client_t *c, ray_t *err) {
   bool gone = false;
   if (strcmp(ray_err_code(err), "io") == 0 && c->ipc >= 0) {
     ray_t *q = ray_str("0", 1);
-    ray_t *r = ray_ipc_send(c->ipc, q);
+    ray_t *r = ask(c->ipc, q);
     gone = RAY_IS_ERR(r);
     ray_release(q);
     if (gone)
@@ -358,6 +378,10 @@ static void on_startup(client_t *c, const rpg_startup_t *s) {
     return;
   case RPG_STARTUP:
     break;
+  }
+  if (require_tls && c->ssl == NULL) {
+    fatal(c, "28000", "this server takes connections over TLS alone");
+    return;
   }
   const char *user = rpg_startup_param(s, "user");
   if (user == NULL || (c->user = strdup(user)) == NULL) {
@@ -1000,10 +1024,19 @@ static void client_process(client_t *c) {
       rpg_msg_t m;
       /* Until it has logged in a client has a password to send, no more. */
       const uint8_t *at = c->in.data + off;
-      if (c->state != ST_READY && c->in.len - off >= 5 &&
-          (((uint32_t)at[1] << 24) | ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 8) |
-           at[4]) > RPG_MAX_STARTUP) {
+      uint32_t size = c->in.len - off >= 5 ? ((uint32_t)at[1] << 24) | ((uint32_t)at[2] << 16) |
+                                                 ((uint32_t)at[3] << 8) | at[4]
+                                           : 0;
+      if (c->state != ST_READY && size > RPG_MAX_STARTUP) {
         fatal(c, "08P01", "invalid length of a message before login");
+        break;
+      }
+      /* refused by what it says its length is, before the rest of it comes */
+      if (size > (uint32_t)max_msg) {
+        char text[96];
+        snprintf(text, sizeof text, "a message of %" PRIu32 " bytes is more than the %ld allowed",
+                 size, max_msg);
+        fatal(c, "54000", text);
         break;
       }
       rc = rpg_read_msg(c->in.data + off, c->in.len - off, &m, &used);
@@ -1067,6 +1100,7 @@ static bool client_read(client_t *c) {
         (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
       return false;
     if (n > 0) {
+      c->active = time(NULL);
       rpg_put_bytes(&c->in, chunk, (size_t)n);
       client_process(c);
     }
@@ -1082,8 +1116,10 @@ static bool client_write(client_t *c) {
       return true;
     if (n < 0 && errno != EINTR)
       return false;
-    if (n > 0)
+    if (n > 0) {
       c->sent += (size_t)n;
+      c->active = time(NULL);
+    }
   }
   c->out.len = c->sent = 0;
   return !c->closing;
@@ -1146,10 +1182,11 @@ static void accept_client(int lfd) {
     return;
   }
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+  setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on); /* a client that is gone is found out */
   memset(c, 0, sizeof *c);
   c->fd = fd;
   c->ipc = -1;
-  c->since = time(NULL);
+  c->since = c->active = time(NULL);
 }
 
 /* "HOST:PORT" or "PORT" into host (default given) and port. */
@@ -1179,7 +1216,8 @@ int main(int argc, char **argv) {
   const char *cert = NULL, *key = NULL;
   char *end;
   int opt;
-  while ((opt = getopt(argc, argv, "l:c:k:t:V")) != -1) {
+  long megabytes;
+  while ((opt = getopt(argc, argv, "l:c:k:t:s:i:m:rV")) != -1) {
     if (opt == 'V') {
       puts("rayforce-pg " RPG_VERSION);
       return 0;
@@ -1191,21 +1229,37 @@ int main(int argc, char **argv) {
       key = optarg;
     else if (opt == 't' && (login_seconds = strtol(optarg, &end, 10)) > 0 && *end == '\0')
       ;
+    else if (opt == 's' && (statement_seconds = strtol(optarg, &end, 10)) >= 0 &&
+             statement_seconds <= 2000000 && *optarg != '\0' && *end == '\0')
+      ;
+    else if (opt == 'i' && (idle_seconds = strtol(optarg, &end, 10)) >= 0 && *optarg != '\0' &&
+             *end == '\0')
+      ;
+    else if (opt == 'm' && (megabytes = strtol(optarg, &end, 10)) >= 1 && megabytes <= 256 &&
+             *end == '\0')
+      max_msg = megabytes * 1024 * 1024;
+    else if (opt == 'r')
+      require_tls = true;
     else
       argc = 0;
   }
   char listen_host[256];
   const char *listen_port, *port;
-  if (argc - optind != 1 || (cert == NULL) != (key == NULL) ||
+  if (argc - optind != 1 || (cert == NULL) != (key == NULL) || (require_tls && cert == NULL) ||
       !split_addr(listen_arg, "127.0.0.1", listen_host, sizeof listen_host,
                   &listen_port) ||
       !split_addr(argv[optind], "127.0.0.1", ray_host, sizeof ray_host, &port)) {
     fprintf(stderr,
-            "usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY] [-t SECONDS] [HOST:]PORT\n"
+            "usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY [-r]] [-t SECONDS] [-s SECONDS]\n"
+            "                   [-i SECONDS] [-m MEGABYTES] [HOST:]PORT\n"
             "       rayforce-pg -V\n"
             "  -l [HOST:]PORT  listen for PostgreSQL clients (default 127.0.0.1:5432)\n"
             "  -c CERT -k KEY  offer TLS with this certificate chain and key (PEM)\n"
+            "  -r              refuse a client that does not use TLS\n"
             "  -t SECONDS      how long a client has to log in (default 60)\n"
+            "  -s SECONDS      how long a statement may take (default 0: any time)\n"
+            "  -i SECONDS      how long a client may be idle (default 0: any time)\n"
+            "  -m MEGABYTES    the largest message taken from a client (default 256, the most)\n"
             "  [HOST:]PORT     the rayforce server (default host 127.0.0.1)\n"
             "  -V              tell the version\n");
     return 2;
@@ -1257,10 +1311,11 @@ int main(int argc, char **argv) {
               : (short)((clients[i].closing || held(&clients[i]) ? 0 : POLLIN) |
                         (clients[i].sent < clients[i].out.len ? POLLOUT : 0));
     }
-    /* While a client has yet to log in, wake to see whether its time is up. */
+    /* While a client has yet to log in, or may be idle only so long, wake
+     * to see whether its time is up. */
     bool waiting = false;
     for (int i = 0; i < MAX_CLIENTS && !waiting; i++)
-      waiting = clients[i].fd >= 0 && clients[i].state != ST_READY;
+      waiting = clients[i].fd >= 0 && (clients[i].state != ST_READY || idle_seconds > 0);
     if (poll(fds, MAX_CLIENTS + 1, waiting ? 1000 : -1) < 0) {
       if (errno == EINTR)
         continue;
@@ -1303,6 +1358,15 @@ int main(int argc, char **argv) {
       if (clients[i].fd >= 0 && clients[i].state != ST_READY &&
           now - clients[i].since > login_seconds)
         client_close(&clients[i]);
+    for (int i = 0; idle_seconds > 0 && i < MAX_CLIENTS; i++) {
+      client_t *c = &clients[i];
+      if (c->fd < 0 || c->state != ST_READY || now - c->active <= idle_seconds)
+        continue;
+      /* told, if it will take it: one that reads nothing is why it is here */
+      fatal(c, "57P05", "terminating connection due to idle-session timeout");
+      (void)client_write(c);
+      client_close(c);
+    }
     if (fds[0].revents & POLLIN)
       accept_client(lfd);
   }

@@ -2,6 +2,7 @@
    service_test.py RAYFORCE RAYFORCE_PG"""
 import os
 import resource
+import signal
 import socket
 import ssl
 import struct
@@ -20,7 +21,7 @@ resource.setrlimit(resource.RLIMIT_NOFILE, (1024, resource.getrlimit(resource.RL
 
 here = os.path.dirname(os.path.abspath(__file__))
 ray_port = 20000 + os.getpid() % 20000
-pg_port, tls_port = ray_port + 1, ray_port + 2
+pg_port, tls_port, strict_port = ray_port + 1, ray_port + 2, ray_port + 3
 tmp = tempfile.mkdtemp()
 cert, key = tmp + "/cert.pem", tmp + "/key.pem"
 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -71,7 +72,9 @@ def alive():
 
 try:
     # A certificate that cannot be read, or one with no key: no service.
-    for argv in (["-c", tmp + "/none.pem", "-k", key], ["-c", cert, "-k", cert], ["-c", cert]):
+    # TLS cannot be required where there is none; a limit is a number.
+    for argv in (["-c", tmp + "/none.pem", "-k", key], ["-c", cert, "-k", cert], ["-c", cert],
+                 ["-r"], ["-s", "soon"], ["-i", "-1"], ["-m", "0"], ["-m", "257"]):
         p = subprocess.run([rayforce_pg, "-l", str(pg_port)] + argv + [str(ray_port)],
                            capture_output=True, timeout=10)
         assert p.returncode != 0 and p.stderr, (argv, p.returncode)
@@ -140,6 +143,7 @@ try:
     assert 1 <= time.time() - began <= 8, time.time() - began
     kinds, _ = answer(idle, query(b"SELECT 1"))
     assert kinds == "TDCZ", kinds
+    idle.close()
 
     # Two clients at once: each has its own statements and portals, and half a
     # message of one does not hold the other.
@@ -212,12 +216,12 @@ try:
     context.check_hostname = False
     context.load_verify_locations(cert)
 
-    def secure(rcvbuf=None):
+    def secure(rcvbuf=None, port=None):
         plain = socket.socket()
         if rcvbuf:
             plain.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
         plain.settimeout(20)
-        plain.connect(("127.0.0.1", tls_port))
+        plain.connect(("127.0.0.1", port or tls_port))
         plain.sendall(request(3))
         assert plain.recv(1) == b"S"
         sock = context.wrap_socket(plain)
@@ -281,6 +285,47 @@ try:
         pass  # this OpenSSL cannot speak it either
     secure().close()
 
+    # A service with limits: TLS or nothing, a statement one second, a
+    # client idle three, a message one megabyte.
+    start(rayforce_pg, "-l", str(strict_port), "-c", cert, "-k", key, "-r", "-s", "1", "-i", "3",
+          "-m", "1", str(ray_port))
+    listening(strict_port)
+    sock = raw(strict_port)
+    startup(sock)
+    k, body = read(sock)
+    assert k == b"E" and code(body) == "28000" and b"TLS" in body, (k, body)
+    assert closed(sock)
+    # A message is refused by the length it claims, with no more of it sent.
+    sock = secure(port=strict_port)
+    assert answer(sock, query(b"SELECT '" + b"x" * 900000 + b"' FROM trades LIMIT 1"))[0] == "TDCZ"
+    sock.sendall(b"Q" + struct.pack("!I", 2 * 1024 * 1024))
+    k, body = read(sock)
+    assert k == b"E" and code(body) == "54000", (k, body)
+    assert closed(sock)
+    # A client holds so many prepared statements and no more.
+    sock = secure(port=strict_port)
+    kinds, bodies = answer(sock, *[parse(b"s%d" % i, b"SELECT 1") for i in range(4097)], SYNC)
+    assert kinds == "1" * 4096 + "EZ" and code(bodies[-2]) == "53400", (len(kinds), bodies[-2])
+    sock.close()
+    # rayforce does not answer: the statement is given up when its time is
+    # up, and its client let go; another is served when rayforce is.
+    sock, other = secure(port=strict_port), secure(port=strict_port)
+    server.send_signal(signal.SIGSTOP)
+    began = time.time()
+    sock.sendall(query(b"SELECT id FROM trades"))
+    k, body = read(sock)
+    server.send_signal(signal.SIGCONT)
+    assert k == b"E" and code(body) == "57014", (k, body)
+    assert 0.9 <= time.time() - began <= 5, time.time() - began
+    assert closed(sock)
+    assert answer(other, query(b"SELECT 1"))[0] == "TDCZ"
+    # A client that says nothing for three seconds is let go, and told why.
+    began = time.time()
+    k, body = read(other)
+    assert k == b"E" and code(body) == "57P05", (k, body)
+    assert closed(other) and 2 <= time.time() - began <= 8, time.time() - began
+    alive()
+
     # rayforce goes away: the client it served is told, a new one too, and
     # the service is there when rayforce is back.
     sock = connect(pg_port, b"secret")
@@ -299,11 +344,24 @@ try:
     alive()
     assert service.poll() is None
 
+    # Clients that do not log in cannot fill the house: with 64 of them
+    # there, the next lets go the one that has waited longest. Those that
+    # have logged in are not let go for them.
+    kept = connect(pg_port, b"secret")
+    socks = [raw() for _ in range(64)]
+    alive()
+    assert closed(socks[0])
+    socks += [raw() for _ in range(300)]
+    alive()
+    assert answer(kept, query(b"SELECT 1"))[0] == "TDCZ"
+    for sock in socks:
+        sock.close()
     # One client more than there is room for is told so, and room returns.
-    socks = [raw() for _ in range(256)]
+    socks = [connect(pg_port, b"secret") for _ in range(255)]
     k, body = read(raw())
     assert k == b"E" and code(body) == "53300", (k, body)
-    for sock in socks:
+    assert answer(kept, query(b"SELECT 1"))[0] == "TDCZ"
+    for sock in socks + [kept]:
         sock.close()
     alive()
 
