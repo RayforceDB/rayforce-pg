@@ -109,6 +109,18 @@ PostgreSQL does.
 `min`, `max` and `avg` pass over it as in PostgreSQL: `SELECT min(v),
 max(v), avg(v) FROM n` is -5, 10 and 2.5 from both.
 
+`NOT IN` of a subquery follows: a NULL the subquery gives is one more
+value the row is not, where in PostgreSQL it leaves `NOT IN` unknown for
+every row, and so true of none.
+
+```sql
+SELECT k FROM edge WHERE k NOT IN (SELECT i2 FROM edge) AND k < 4;
+-- PostgreSQL:   no rows: i2 is NULL in some row
+-- rayforce-pg:  2, 3
+```
+
+`IN` and `EXISTS` answer as PostgreSQL's do: a NULL is in nothing.
+
 ## sum() of nothing is 0
 
 `sum()` of no rows, or of NULLs alone, is 0 where PostgreSQL gives NULL.

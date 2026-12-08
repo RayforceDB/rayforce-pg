@@ -152,15 +152,18 @@ with Session(engine) as s:
 Tested: Core with bound parameters; the ORM's `add_all`, `get`, `select`
 with `where`, `in_`, `like`, `between`, `distinct`, `order_by`, `limit`
 and `offset`, `group_by` with `func.count` and `func.sum`, a subquery in
-`FROM`; a change and a delete of a loaded object; `update()` and
+`FROM`, and in an expression as `.exists()`, `in_(select(...))` and
+`scalar_subquery()` write it, with `.exists()` that names the row around
+it by one column; a change and a delete of a loaded object; `update()` and
 `delete()` with their row counts; the inspector's `get_table_names` and
 `has_table`; `drop_all`.
 
-Not working, each refused with `0A000`:
+Not working, each refused with `0A000` but the second:
 
 - `Base.metadata.create_all()`: it writes a primary key and `NOT NULL`.
-- The inspector's `get_columns()`.
-- A subquery in an expression, as `.exists()` writes.
+- The inspector's `get_columns()`: it asks with subqueries that name
+  columns of the query around them, and of `pg_sequence`, which the
+  catalog has not (`42P01`).
 - An engine without the autocommit settings: it opens a transaction when
   it connects.
 
@@ -208,8 +211,10 @@ Tested: `save`, `get`, `filter` and `exclude` with `Q`, `__in`,
 `__startswith`, `__contains`, `__icontains`, `__iexact`, `__endswith`,
 `__gte`, `__range`, `__year`, `__isnull`; `distinct`, `order_by`, slices;
 `values().annotate()` with `Count` and `Sum`, `aggregate`, `count`,
-`exists`, `first`; `update()` with a value and with `F`; the `delete()` of
-one object; `connection.introspection.table_names()`.
+`exists`, `first`; a queryset inside a filter (`id__in=other_queryset`)
+and `Exists(OuterRef(...))` by one column; `update()` with a value and
+with `F`; the `delete()` of one object;
+`connection.introspection.table_names()`.
 
 Not working, each refused with `0A000`:
 
@@ -218,8 +223,6 @@ Not working, each refused with `0A000`:
   transaction. Django then counts itself inside the transaction it could
   not open, and the connection is of no more use: close it
   (`connection.close()`) and Django opens another.
-- A queryset inside a filter (`id__in=other_queryset`): a subquery in an
-  expression.
 
 Migrations are not used.
 

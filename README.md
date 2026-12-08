@@ -122,6 +122,7 @@ Each of these is run by a test.
   `min`, `max` and `count(DISTINCT x)`.
 - `JOIN`, `LEFT`, `RIGHT` and `FULL JOIN` on an equality of columns, and two
   tables in `FROM` joined by `WHERE`; a subquery in `FROM`; `WITH`;
+  `IN (SELECT ...)`, `EXISTS (SELECT ...)` and a subquery for its value;
   `UNION ALL` of columns of the same types, sorted and cut as one.
 - Comparison and arithmetic, `%`, `||`, `AND`, `OR`, `NOT`, `LIKE`, `ILIKE`,
   `IN (...)`, `= ANY (ARRAY[...])`, `BETWEEN`, `IS NULL`, `IS TRUE`, `CASE`,
@@ -165,9 +166,10 @@ Each of these is run by a test.
   `getTypeInfo`, and the lists of keys and indexes, which are empty.
 - ORMs: SQLAlchemy, Django and Prisma read, filter, group, insert, update
   and delete objects one at a time; Prisma's `create`, `update` and
-  `delete` read the row back by `RETURNING`. Refused is what one of them
-  does in a transaction of its own or with a subquery: SQLAlchemy's
-  `create_all` and its inspector's `get_columns`; Django's `bulk_create`,
+  `delete` read the row back by `RETURNING`; a queryset inside a filter,
+  `Exists(OuterRef(...))` and `.exists()` are subqueries, and answered.
+  Refused: SQLAlchemy's `create_all` and its inspector's `get_columns`;
+  Django's `bulk_create`,
   `atomic()` and the `delete()` of a queryset; Prisma's `createMany`,
   `updateMany` and a `$transaction` of more than one query.
 - Metabase connects, lists the tables and runs SQL. It reads the columns of
@@ -214,8 +216,10 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   driver that opens a transaction by itself must be set to autocommit; see
   [Connecting](#connecting).
 - No window functions.
-- No subquery in an expression (`IN (SELECT ...)`, `EXISTS`, a scalar
-  subquery), but over a table of the catalog that is always empty.
+- A subquery in an expression does not see the columns of the query
+  around it, but in `EXISTS` by one equality: no other correlated
+  subquery. `NOT IN` takes a NULL of the subquery for a value like
+  another.
 - No `UNION` but `UNION ALL`, no `INTERSECT` or `EXCEPT`, no `CROSS JOIN`,
   `NATURAL JOIN` or `JOIN ... USING`, no `WITH RECURSIVE`, `LATERAL`,
   `DISTINCT ON` or `FOR UPDATE`. A join needs an equality between columns

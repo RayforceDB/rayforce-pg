@@ -10,6 +10,13 @@ may take from the others.
 
 ### New features
 
+- **Subqueries in expressions.** `x IN (SELECT ...)`, `NOT IN`,
+  `= ANY (SELECT ...)`, `EXISTS`, `NOT EXISTS`, and `(SELECT ...)` for its
+  one value, in `SELECT`, `UPDATE` and `DELETE`, with parameters, one
+  inside another. Each is run once, before the query. A subquery does not
+  see the columns of the query around it, with one exception:
+  `EXISTS (SELECT ... WHERE inner.k = outer.k AND ...)`, by one equality,
+  which is answered as `outer.k IN (...)`. Each was refused before.
 - **Dates and times.** `now()`, `current_date`, `current_timestamp`,
   `current_time`, `localtime` and `localtimestamp`, by rayforce's clock in
   UTC; interval constants (`interval '1 day 02:03:04.5'`, `'90 min'`), and

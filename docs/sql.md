@@ -424,8 +424,65 @@ SELECT id FROM trades WHERE qty IN (100, 400) AND px BETWEEN 1 AND 2;
 SELECT id FROM trades WHERE sym = ANY (ARRAY['AAPL', 'MSFT']);
 ```
 
-`IN` takes a list of expressions, not a subquery. `ANY` is taken with `=`
-and an `ARRAY[...]` alone, which is how drivers write a list.
+`IN` takes a list of expressions or a [subquery](#subqueries). `ANY` is
+taken with `=`, and an `ARRAY[...]` or a subquery, which is how drivers
+write a list.
+
+### Subqueries
+
+A subquery may stand in an expression, anywhere one may: in `WHERE`, among
+the columns, in `HAVING`, in `CASE`, in an `UPDATE` or a `DELETE`.
+
+- `x IN (SELECT ...)`, `x NOT IN (SELECT ...)` and `x = ANY (SELECT ...)`,
+  of one column.
+- `EXISTS (SELECT ...)` and `NOT EXISTS (SELECT ...)`.
+- `(SELECT ...)` for its value: of one column and one row. Of no rows it
+  is NULL; of more, `21000` more than one row returned by a subquery used
+  as an expression.
+
+A subquery is run once, before the query it stands in, and given to it
+under a name: inside a `select` rayforce would take a quoted name for a
+column.
+
+```sql
+SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades WHERE ok)
+```
+
+```
+((fn [_q0] (select {from: Trades _c0: Sym where: (in Qty _q0)}))
+ (at (select {from: Trades _c0: Qty where: Ok}) '_c0))
+```
+
+So it does not see the columns of the query around it, with one
+exception: `EXISTS` whose `WHERE` ties one of its columns to one of the
+outer query by `=`, the rest of it speaking of its own tables alone. That
+is the outer column `IN` the subquery, and is written so:
+
+```sql
+SELECT sym FROM trades t
+WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.ok)
+```
+
+```
+((fn [_q0] (select {from: Trades _c0: Sym where: (in Sym _q0)}))
+ (at (select {from: Trades _c0: Sym where: Ok}) '_c0))
+```
+
+A `LIMIT` in such an `EXISTS`, which some write to end it early, is left
+out; one with `GROUP BY`, `HAVING`, `DISTINCT`, `OFFSET` or an aggregate
+is refused, as is any other subquery that names an outer column:
+
+| Statement | Answer |
+| --- | --- |
+| `SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t` | `42P01` missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality |
+| `... WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.qty = t.qty)` | the same: two equalities |
+| `... WHERE (qty, px) IN (SELECT qty, px FROM trades)` | `0A000` this subquery is not supported |
+| `... WHERE qty > ALL (SELECT qty FROM trades)`, `qty < ANY (SELECT ...)` | `0A000` this subquery is not supported |
+| `... WHERE qty IN (SELECT qty, px FROM trades)` | `42601` subquery has too many columns |
+| `... WHERE day IN (SELECT qty FROM trades)` | `0A000` IN of a subquery of another type is not supported |
+| `... WHERE qty IN (WITH w AS (SELECT 1) SELECT * FROM w)` | `0A000` WITH in a subquery of an expression is not supported |
+
+Subqueries go eight deep, one inside another (`54001` beyond).
 
 ### CASE, coalesce, nullif
 
@@ -931,9 +988,10 @@ construct and ends in "is not supported".
 **Queries.**
 
 - Window functions, and `FILTER` on an aggregate.
-- A subquery in an expression: `IN (SELECT ...)`, `EXISTS`, a scalar
-  subquery. The exception is one over a table of the catalog that is
-  always empty.
+- A subquery that names a column of the query around it, but
+  [EXISTS by one equality](#subqueries); a row `IN` a subquery; `ALL`, and
+  `ANY` with an operator other than `=`, of a subquery; `WITH` inside
+  one.
 - `UNION` without `ALL`, `INTERSECT`, `EXCEPT`.
 - `CROSS JOIN`, `NATURAL JOIN`, `JOIN ... USING`, a join with no equality
   between columns of its sides, an outer join with another condition
