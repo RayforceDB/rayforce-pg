@@ -738,7 +738,9 @@ static void on_bind(client_t *c, const rpg_msg_t *m) {
   for (int i = 0; i < b.nresults; i++)
     po.formats[i] = rpg_bind_result_format(&b, i);
   for (int i = 0; po.oids != NULL && i < ncols; i++)
-    po.oids[i] = i < st->desc.ncols ? rpg_type_oid(st->desc.types[i]) : 0;
+    po.oids[i] = st->desc.kind == RPG_ROWS && i < st->desc.ncols
+                     ? rpg_type_oid(st->desc.types[i])
+                     : 0;
   c->portals[c->nportals++] = po;
   rpg_put_bind_complete(&c->out);
 }
