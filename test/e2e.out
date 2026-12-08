@@ -46,4 +46,19 @@ DELETE 0
 DELETE 2
 0
 DROP TABLE
+CREATE TABLE
+INSERT 0 2
+10|14|14|-7
+60000|4294967294|4294967294|-2147483647
+ERROR:  integer out of range
+ERROR:  bigint out of range
+8|8|2|2.5
+ERROR:  smallint out of range
+ERROR:  value out of range: overflow
+UPDATE 1
+ERROR:  integer out of range
+UPDATE 0
+7000|7
+30000|2147483647
+DROP TABLE
 ERROR:  a transaction is not supported

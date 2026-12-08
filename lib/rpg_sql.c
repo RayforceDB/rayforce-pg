@@ -1721,6 +1721,11 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
   }
   bool division = strcmp(op, "/") == 0, modulo = strcmp(op, "%") == 0;
   if ((division && !is_float(lt) && !is_float(rt)) || modulo) {
+    /* a parameter is of the type of what it is divided by, or divides */
+    if (lt == 0 && e->lexpr->node_case == PG_QUERY__NODE__NODE_PARAM_REF)
+      lt = rt;
+    if (rt == 0 && e->rexpr->node_case == PG_QUERY__NODE__NODE_PARAM_REF)
+      rt = lt;
     if (!is_int(lt) || !is_int(rt)) {
       fail(t, RPG_UNSUPPORTED, "operator %s on these types is not supported", op);
       return;

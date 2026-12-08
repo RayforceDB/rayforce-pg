@@ -141,6 +141,38 @@ kinds, bodies = answer(sock, parse(b"", b"SELECT a.id FROM trades a LEFT JOIN tr
 assert kinds[:3] == "1tT" and kinds[-2:] == "CZ" and "E" not in kinds, kinds
 assert bodies[1][:2] == struct.pack("!H", 1), bodies[1]
 
+# What a statement is described as is what its rows come as: a client that
+# asks of the statement alone, and in binary, is not refused its rows.
+answer(sock, query(b"CREATE TABLE mixed (h smallint, a int, b bigint, f float8, r real, "
+                   b"d date, ts timestamp, tm time)"))
+answer(sock, query(b"INSERT INTO mixed VALUES (1, 2, 3, 0.5, 1.5, '2024-02-29', "
+                   b"'2024-02-29 12:00:00', '06:06:06')"))
+for columns, oids in ((b"h + h, a + a, a * h, r + r, r * r, -a, -h", (20, 20, 20, 701, 701, 23, 21)),
+                      (b"d - d, ts - ts, tm - tm, d + tm, d + 1, 1 + d",
+                       (23, 1186, 1186, 1114, 1082, 1082)),
+                      (b"CASE WHEN a > 3 THEN 1 ELSE 0.5 END, CASE WHEN a > 3 THEN a ELSE f END, "
+                       b"coalesce(a, f), CASE WHEN a > 3 THEN a ELSE b END, coalesce(h, a), "
+                       b"CASE WHEN a > 3 THEN h END", (701, 701, 701, 20, 20, 21)),
+                      (b"'12'::smallint, '12'::int, '7'::real, '7'::float8, a::smallint, "
+                       b"f::int, f::real", (21, 23, 700, 701, 21, 23, 700))):
+    kinds, bodies = answer(sock, parse(b"", b"SELECT " + columns + b" FROM mixed"),
+                           describe(b"S", b""), bind(b"", b"", results=[1]), execute(b"", 0), SYNC)
+    assert kinds == "1tT2DCZ", (columns, kinds, bodies)
+    told = bodies[2]
+    got = []
+    at = 2
+    for _ in range(struct.unpack("!H", told[:2])[0]):
+        at = told.index(b"\0", at) + 1
+        got.append(struct.unpack("!I", told[at + 6:at + 10])[0])
+        at += 18
+    assert tuple(got) == oids, (columns, got)
+answer(sock, query(b"DROP TABLE mixed"))
+
+# A parameter that divides, or is divided, is an integer as the other is.
+kinds, bodies = answer(sock, parse(b"", b"SELECT 7 / $1, $2 % 7"),
+                       bind(b"", b"", [b"2", b"10"]), execute(b"", 0), SYNC)
+assert kinds == "12DCZ" and bodies[2] == b"\0\2\0\0\0\x013\0\0\0\x013", bodies[2]
+
 # Statements that give no rows, and the empty one.
 kinds, bodies = answer(sock, parse(b"", b"CREATE TABLE proto (g uuid, n int)"),
                        describe(b"S", b""), bind(b"", b""), describe(b"P", b""),

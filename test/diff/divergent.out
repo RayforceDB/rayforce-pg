@@ -60,7 +60,7 @@ ERROR:  value "00000000-0000-0000-0000-000000000000" is out of range for type uu
 -- INSERT INTO ids (k, u) VALUES (9, 'e49a3eb4-5a61-488a-a195-b430d0cce14d')
 ERROR:  column "b" cannot hold a NULL
 -- SELECT i2 + i2, i4 + 1, i8 + 1 FROM edge WHERE k = 1
--2|2147483648|NULL
+65534|2147483648|NULL
 -- INSERT INTO edge (k, i2) VALUES (20, -32768)
 ERROR:  value "-32768" is out of range for type smallint
 -- INSERT INTO edge (k, i4) VALUES (20, -2147483648)

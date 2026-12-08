@@ -577,6 +577,44 @@ int main(void) {
      "(select {from: Trades _c0: Sym where: (and ((fn [_x] (and (>= _x 1) (<= _x 5))) (+ Qty "
      "1)) (not ((fn [_x] (or (== _x Qty) (== _x 3))) (+ Qty 1))))})",
      "Sym");
+  /* Two integers, or two reals, narrower than rayforce's own are added in
+   * its own width: the sum is a bigint, or a double, and does not wrap. */
+  ok("SELECT h + i, i * i, e - e, -i, h + 1 FROM narrow",
+     "(select {from: narrow _c0: (+ (as 'I64 h) i) _c1: (* (as 'I64 i) i) _c2: (- (as 'F64 e) "
+     "e) _c3: (neg i) _c4: (+ h 1)})",
+     "?column?,?column?,?column?,?column?,?column?");
+  describes("SELECT h + i, e * e, -i, -h FROM narrow", NULL, 0,
+            (int8_t[]){RAY_I64, RAY_F64, RAY_I32, RAY_I16}, 4);
+  describes("SELECT day - day, ts - ts, tm - tm, day + tm, 1 + day, CASE WHEN ok THEN qty "
+            "ELSE px END, coalesce(qty, px), CASE WHEN ok THEN 1 ELSE 0.5 END FROM trades",
+            NULL, 0,
+            (int8_t[]){RAY_I32, RAY_TIMESPAN, RAY_TIMESPAN, RAY_TIMESTAMP, RAY_DATE, RAY_F64,
+                       RAY_F64, RAY_F64},
+            8);
+  /* The branches of a CASE, and what COALESCE chooses from, are made the
+   * one type they come to. */
+  ok("SELECT CASE WHEN ok THEN qty ELSE px END, coalesce(px, qty, 0) FROM trades",
+     "(select {from: Trades _c0: (if Ok (as 'F64 Qty) Px) _c1: (if (nil? Px) ((fn [_x] (if "
+     "(nil? _x) (as 'F64 0) _x)) (as 'F64 Qty)) Px)})",
+     "Px,coalesce");
+  /* A narrower type refuses what does not fit it. */
+  ok("SELECT qty::smallint, px::real FROM trades",
+     "(select {from: Trades _c0: ((fn [_x] (if (or (> (max _x) 32767) (and (not (nil? (min "
+     "_x))) (< (min _x) -32768))) (raise \"[22003] smallint out of range\") (as 'I16 _x))) "
+     "Qty) _c1: ((fn [_x] (if ((fn [_y] (and (> _y 3.4028235677973366e38) (<= _y "
+     "1.7976931348623157e308))) (max (abs _x))) (raise \"[22003] value out of range: "
+     "overflow\") (as 'F32 _x))) Px)})",
+     "Qty,Px");
+  ok("SELECT '12'::smallint, '12'::bigint, '7'::real, '7'::float8, '1.5'::float8",
+     "(select {from: (table [_] (list [0])) _c0: (as 'I16 12) _c1: 12 _c2: (as 'F32 7) _c3: "
+     "(as 'F64 7) _c4: 1.5})",
+     "int2,int8,float4,float8,float8");
+  bad("SELECT '32768'::smallint", "22003", "value \"32768\" is out of range for type smallint");
+  bad("SELECT '-2147483649'::int", "22003", "out of range for type integer");
+  bad("SELECT '9223372036854775808'::bigint", "22003", "out of range for type bigint");
+  bad("SELECT '1e-400'::float8", "22003", "out of range for type double precision");
+  bad("SELECT '1e39'::real", "22003", "out of range for type real");
+  bad("SELECT sym FROM trades WHERE qty = '9223372036854775808'", "22003", "bigint");
   /* A NULL of each narrow type. */
   does("UPDATE narrow SET h = NULL, e = NULL WHERE i = 1",
        "(first (list (count (select {from: narrow where: (== i 1)})) "

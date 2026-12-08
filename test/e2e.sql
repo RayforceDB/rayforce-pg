@@ -31,4 +31,17 @@ SELECT a, (a + 1) / (a - 9), (a + 1) % 3, round((a + 1) / 4.0), coalesce(a + 1, 
 DELETE FROM n;
 SELECT count(*) FROM n;
 DROP TABLE n;
+CREATE TABLE wide (h smallint, a int, b bigint, f float8);
+INSERT INTO wide VALUES (30000, 2147483647, 1000000000000, 1e20), (5, 7, 8, 2.5);
+SELECT h + h, a + a, a * 2, -a FROM wide ORDER BY h;
+SELECT b::int FROM wide;
+SELECT f::bigint FROM wide;
+SELECT b::int, b::smallint, f::int, f::real FROM wide WHERE h = 5;
+SELECT 70000::smallint;
+SELECT 1e300::float8::real;
+UPDATE wide SET h = a * 1000 WHERE h = 5;
+UPDATE wide SET a = b * 100000000;
+UPDATE wide SET h = h + 10 WHERE h = 5;
+SELECT h, a FROM wide ORDER BY h;
+DROP TABLE wide;
 BEGIN;

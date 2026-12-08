@@ -17,8 +17,8 @@ INSERT INTO edge (k, s) VALUES (30, ''); SELECT k, s IS NULL FROM edge WHERE k =
 # bool has no NULL. The uuid of all zeros is a uuid's NULL, and is refused.
 INSERT INTO ids VALUES (9, '00000000-0000-0000-0000-000000000000', true)
 INSERT INTO ids (k, u) VALUES (9, 'e49a3eb4-5a61-488a-a195-b430d0cce14d')
-# Integers do not overflow into an error: int2 wraps, int4 widens, int8
-# runs into NULL.
+# Integers do not overflow into an error: int2 and int4 widen, int8 runs
+# into NULL.
 SELECT i2 + i2, i4 + 1, i8 + 1 FROM edge WHERE k = 1
 # The least value of an integer type is its NULL, and is refused.
 INSERT INTO edge (k, i2) VALUES (20, -32768)
