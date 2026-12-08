@@ -833,18 +833,28 @@ static void on_describe(client_t *c, const rpg_msg_t *m) {
     rpg_put_no_data(&c->out);
     return;
   }
-  if (!portal_run(c, p))
+  /* A statement that only reads is run now, and the client told the
+   * result's own types, whatever the statement was described as. One that
+   * writes waits for Execute, and is described as it was translated. */
+  bool writes = strchr("IUD", p->stmt.tag[0]) != NULL;
+  if (!writes && !portal_run(c, p))
     return;
-  /* The client is told the result's own types now, whatever the statement
-   * was described as. */
   uint32_t *oids = realloc(p->oids, ((size_t)p->stmt.ncols + 1) * sizeof *oids);
   if (oids == NULL) {
     c->out.oom = true;
     return;
   }
   p->oids = oids;
-  for (int k = 0; k < p->stmt.ncols; k++)
-    oids[k] = rpg_type_oid(ray_table_col_idx(p->res, k)->type);
+  for (int k = 0; k < p->stmt.ncols; k++) {
+    oids[k] = p->ran ? rpg_type_oid(ray_table_col_idx(p->res, k)->type)
+                     : rpg_type_oid(p->stmt.types[k]);
+    if (oids[k] == 0) {
+      ext_error(c, "42P18", "could not determine the data type of column \"%s\"",
+                p->stmt.names[k]);
+      return;
+    }
+  }
+  oids[p->stmt.ncols] = 0;
   put_row_desc(c, &p->stmt, oids, p->formats, p->nformats);
 }
 
