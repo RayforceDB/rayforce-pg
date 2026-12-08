@@ -58,8 +58,11 @@ SELECT ts::time FROM trades WHERE id = 1
 # NOT IN takes a NULL of the subquery for a value like another, where
 # PostgreSQL then finds no row at all.
 SELECT k FROM edge WHERE k NOT IN (SELECT i2 FROM edge) AND k < 4 ORDER BY k
-# A subquery sees a column of the query around it in EXISTS alone, by one
-# equality.
-SELECT id, (SELECT name FROM syms s WHERE s.sym = t.sym) FROM trades t ORDER BY id
-SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym AND s.lot = t.qty)
-SELECT id FROM trades t WHERE qty IN (SELECT lot FROM syms s WHERE s.sym = t.sym)
+# A subquery names a column of the query around it as equal to one of its
+# own, and stands in WHERE or among columns that are not grouped.
+SELECT name, (SELECT count(*) FROM trades t WHERE t.sym = s.sym AND t.qty > s.lot) FROM syms s ORDER BY name
+SELECT sym, count(*), (SELECT s.name FROM syms s WHERE s.sym = t.sym) FROM trades t GROUP BY sym ORDER BY sym
+SELECT id, (SELECT max(u.qty) + 1 FROM trades u WHERE u.sym = t.sym) FROM trades t ORDER BY id
+# Two rows of such a subquery for one key are refused though no row of the
+# query asks for that key.
+SELECT id, (SELECT u.id FROM trades u WHERE u.sym = t.sym) FROM trades t WHERE sym = 'IBM'

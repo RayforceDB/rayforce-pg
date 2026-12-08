@@ -590,16 +590,48 @@ int main(void) {
       "WITH in a subquery");
   bad("SELECT sym FROM trades WHERE qty IN (SELECT nope FROM trades)", "42703",
       "column \"nope\" does not exist");
-  /* A column of the query around it, where it is no EXISTS by one equality. */
-  bad("SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t", "42P01",
-      "in EXISTS alone, by one equality");
-  bad("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND "
-      "u.qty = t.qty)",
-      "42P01", "in EXISTS alone, by one equality");
+  /* Columns of the query around it, each held equal to one of the
+   * subquery's own: the subquery is grouped by those and joined on. */
+  ok("SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t",
+     "((fn [_q0] (select {from: (left-join [_e5_0] (update {from: Trades _e5_0: Sym}) (select "
+     "{from: _q0 _e5_0: _c0 _d5_v: _c1})) _c0: Sym _c1: _d5_v})) (select {from: (select {from: "
+     "Trades by: {_g0: Sym} _a0: (max Px) where: (not (nil? Sym))}) _c0: _g0 _c1: _a0}))",
+     "Sym,max");
+  ok("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND "
+     "u.qty = t.qty)",
+     "((fn [_q0] (select {from: (left-join [_e11_0 _e11_1] (update {from: Trades _e11_0: Sym "
+     "_e11_1: Qty}) (select {from: _q0 _e11_0: _c0 _e11_1: _c1 _d11_v: _c2})) _c0: Sym where: "
+     "(not (nil? _d11_v))})) (select {from: (select {from: Trades by: {_g0: Sym _g1: Qty} _a0: "
+     "(count Sym) where: (and (not (nil? Sym)) (not (nil? Qty)))}) _c0: _g0 _c1: _g1 _c2: "
+     "_a0}))",
+     "Sym");
+  /* One value for each row: two rows of the subquery for one key are refused. */
+  ok("SELECT sym, (SELECT u.px FROM trades u WHERE u.qty = t.qty) FROM trades t",
+     "((fn [_q0] (select {from: (left-join [_e5_0] (update {from: Trades _e5_0: Qty}) (select "
+     "{from: _q0 _e5_0: _c0 _d5_v: _c1})) _c0: Sym _c1: _d5_v})) ((fn [_r] (if (> (max (at _r "
+     "'_c2)) 1) (raise \"[21000] more than one row returned by a subquery used as an "
+     "expression\") _r)) (select {from: (select {from: Trades by: {_g0: Qty} _a0: (min Px) _a1: "
+     "(count Sym) where: (not (nil? Qty))}) _c0: _g0 _c1: _a0 _c2: _a1})))",
+     "Sym,px");
+  describes("SELECT (SELECT count(*) FROM trades u WHERE u.sym = t.sym AND u.qty > $1), (SELECT "
+            "u.day FROM trades u WHERE u.qty = t.qty) FROM trades t WHERE EXISTS (SELECT 1 FROM "
+            "trades u WHERE u.sym = t.sym AND u.px = t.px AND u.ts < $2)",
+            (int8_t[]){RAY_I64, RAY_TIMESTAMP}, 2, (int8_t[]){RAY_I64, RAY_DATE}, 2);
+  /* Where it is held equal to nothing, or stands where no join can be added. */
   bad("SELECT sym FROM trades t WHERE EXISTS (SELECT count(*) FROM trades u WHERE u.sym = t.sym)",
-      "42P01", "in EXISTS alone, by one equality");
+      "42P01", "as equal to one of its own, in its WHERE");
   bad("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.qty > t.qty)",
-      "42P01", "in EXISTS alone, by one equality");
+      "42P01", "as equal to one of its own, in its WHERE");
+  bad("SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym AND u.qty > t.qty) FROM "
+      "trades t",
+      "42P01", "as equal to one of its own, in its WHERE");
+  bad("SELECT sym, (SELECT max(u.px) + 1 FROM trades u WHERE u.sym = t.sym) FROM trades t",
+      "42P01", "as equal to one of its own, in its WHERE");
+  bad("SELECT sym, count(*), (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t "
+      "GROUP BY sym",
+      "42P01", "as equal to one of its own, in its WHERE");
+  bad("UPDATE trades t SET qty = (SELECT max(u.qty) FROM trades u WHERE u.sym = t.sym)", "42P01",
+      "as equal to one of its own, in its WHERE");
   bad("SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT "
       "1)))))))))",
       "54001", "nested too deep");

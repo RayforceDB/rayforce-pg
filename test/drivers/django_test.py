@@ -124,6 +124,10 @@ connection.close()
 same(all_.filter(id__in=all_.filter(ok=True).values("id")).count(), all_.filter(ok=True).count())
 same(ids(all_.filter(Exists(all_.filter(sym=OuterRef("sym"), ok=True))).order_by("id")),
      ids(all_.filter(sym__in=list(all_.filter(ok=True).values_list("sym", flat=True))).order_by("id")))
+same(all_.filter(Exists(all_.filter(sym=OuterRef("sym"), qty=OuterRef("qty")))).count(),
+     all_.count())
+same(all_.filter(~Exists(all_.filter(sym=OuterRef("sym"), qty=OuterRef("qty"), ok=True))).count(),
+     all_.filter(ok=False).count())
 same("orders" in connection.introspection.table_names(), True)
 
 with connection.cursor() as c:

@@ -65,6 +65,9 @@ SELECT sym, count(*) FROM trades WHERE id IN (SELECT id FROM trades WHERE id IN 
 SELECT id FROM trades WHERE qty = (SELECT qty FROM trades);
 SELECT id FROM trades WHERE qty IN (SELECT qty, id FROM trades);
 SELECT id, (SELECT max(u.qty) FROM trades u WHERE u.sym = t.sym) FROM trades t;
+SELECT id, (SELECT u.ok FROM trades u WHERE u.id = t.id), (SELECT count(*) FROM trades u WHERE u.sym = t.sym AND u.id > 9) FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.qty = t.qty);
+SELECT id, (SELECT u.qty FROM trades u WHERE u.sym = t.sym) FROM trades t;
+SELECT id, (SELECT max(u.qty) FROM trades u WHERE u.sym = t.sym AND u.qty < t.qty) FROM trades t;
 SELECT interval '1 month';
 SELECT interval 'soon';
 SELECT extract(year FROM localtime);

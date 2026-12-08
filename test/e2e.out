@@ -96,7 +96,18 @@ NULL|1
 AAPL|1
 ERROR:  more than one row returned by a subquery used as an expression
 ERROR:  subquery has too many columns
-ERROR:  missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality
+1|100
+2|200
+3|NULL
+4|400
+1|t|0
+2|f|0
+4|f|0
+1|100
+2|200
+3|NULL
+4|400
+ERROR:  missing FROM-clause entry for table "t"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE
 ERROR:  an interval of months or years is not supported
 ERROR:  invalid input syntax for type interval: "soon"
 ERROR:  extract of "year" is not supported for this type

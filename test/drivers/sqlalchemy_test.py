@@ -111,6 +111,16 @@ with Session(engine) as s:
     ).order_by(Order.id)).all(), [2, 3])
     same(s.scalar(select(func.count()).select_from(Order).where(
         Order.qty > select(func.avg(Order.qty)).scalar_subquery())), 1)
+    # By two columns, and one asked for its value for each row.
+    same(s.scalars(select(Order.id).where(
+        select(other.id).where(other.sym == Order.sym, other.qty == Order.qty).exists()
+    ).order_by(Order.id)).all(), [1, 2, 3])
+    same(s.execute(select(
+        Order.id,
+        select(func.max(other.qty)).where(other.sym == Order.sym).scalar_subquery(),
+        select(func.count()).select_from(other).where(
+            other.sym == Order.sym, other.qty > 10).scalar_subquery(),
+    ).order_by(Order.id)).all(), [(1, 10, 0), (2, 999, 1), (3, 30, 1)])
 
 # Without autocommit SQLAlchemy opens a transaction, and is told there are none.
 plain = create_engine("postgresql+psycopg://", use_native_hstore=False)

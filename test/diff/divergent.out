@@ -104,9 +104,11 @@ ERROR:  an interval of months or years is not supported
 -- SELECT k FROM edge WHERE k NOT IN (SELECT i2 FROM edge) AND k < 4 ORDER BY k
 2
 3
--- SELECT id, (SELECT name FROM syms s WHERE s.sym = t.sym) FROM trades t ORDER BY id
-ERROR:  missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality
--- SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym AND s.lot = t.qty)
-ERROR:  missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality
--- SELECT id FROM trades t WHERE qty IN (SELECT lot FROM syms s WHERE s.sym = t.sym)
-ERROR:  missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality
+-- SELECT name, (SELECT count(*) FROM trades t WHERE t.sym = s.sym AND t.qty > s.lot) FROM syms s ORDER BY name
+ERROR:  missing FROM-clause entry for table "s"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE
+-- SELECT sym, count(*), (SELECT s.name FROM syms s WHERE s.sym = t.sym) FROM trades t GROUP BY sym ORDER BY sym
+ERROR:  missing FROM-clause entry for table "t"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE
+-- SELECT id, (SELECT max(u.qty) + 1 FROM trades u WHERE u.sym = t.sym) FROM trades t ORDER BY id
+ERROR:  missing FROM-clause entry for table "t"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE
+-- SELECT id, (SELECT u.id FROM trades u WHERE u.sym = t.sym) FROM trades t WHERE sym = 'IBM'
+ERROR:  more than one row returned by a subquery used as an expression

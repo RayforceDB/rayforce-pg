@@ -243,3 +243,33 @@ DELETE FROM picks WHERE NOT EXISTS (SELECT 1 FROM trades WHERE trades.sym = pick
 DELETE FROM picks WHERE k > (SELECT min(k) FROM picks)
 SELECT k, sym FROM picks ORDER BY k
 DROP TABLE picks
+# Subqueries that name columns of the query around them.
+SELECT id, (SELECT name FROM syms s WHERE s.sym = t.sym) FROM trades t ORDER BY id
+SELECT id, (SELECT s.lot FROM syms s WHERE s.sym = t.sym) + 1, qty FROM trades t ORDER BY id
+SELECT name, (SELECT count(*) FROM trades t WHERE t.sym = s.sym) FROM syms s ORDER BY name
+SELECT name, (SELECT sum(qty) FROM trades t WHERE t.sym = s.sym), (SELECT max(px) FROM trades t WHERE t.sym = s.sym AND t.ok) FROM syms s ORDER BY name
+SELECT name, (SELECT min(t.ts) FROM trades t WHERE t.sym = s.sym), (SELECT avg(t.px) FROM trades t WHERE s.sym = t.sym) FROM syms s ORDER BY name
+SELECT id FROM trades t WHERE qty > (SELECT avg(u.qty) FROM trades u WHERE u.sym = t.sym) ORDER BY id
+SELECT id FROM trades t WHERE px = (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) ORDER BY id
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym AND s.lot = t.qty) ORDER BY id
+SELECT id FROM trades t WHERE NOT EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.day = t.day AND u.ok) ORDER BY id
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.day = t.day AND u.qty > 60) AND ok ORDER BY id
+SELECT id FROM trades t WHERE qty IN (SELECT lot FROM syms s WHERE s.sym = t.sym) ORDER BY id
+SELECT id FROM trades t WHERE qty NOT IN (SELECT lot FROM syms s WHERE s.sym = t.sym) ORDER BY id
+SELECT id, EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym AND s.lot = t.qty), (SELECT count(*) FROM syms s WHERE s.lot = t.qty) FROM trades t ORDER BY id
+SELECT sym, count(*) FROM trades t WHERE (SELECT s.lot FROM syms s WHERE s.sym = t.sym) >= 50 GROUP BY sym ORDER BY sym
+SELECT sym, sum(qty) FROM trades t WHERE qty > (SELECT min(u.qty) FROM trades u WHERE u.sym = t.sym) GROUP BY sym ORDER BY sym
+SELECT t.id, s.name FROM trades t JOIN syms s ON s.sym = t.sym WHERE t.qty = (SELECT max(u.qty) FROM trades u WHERE u.sym = s.sym) ORDER BY t.id
+SELECT k, (SELECT count(*) FROM edge f WHERE f.i4 = e.i4), (SELECT max(f.k) FROM edge f WHERE f.s = e.s) FROM edge e ORDER BY k
+SELECT k FROM edge e WHERE EXISTS (SELECT 1 FROM edge f WHERE f.i2 = e.i2 AND f.i4 = e.i4) ORDER BY k
+SELECT k, (SELECT f.s FROM edge f WHERE f.k = e.k), (SELECT f.d FROM edge f WHERE f.k = e.k), (SELECT f.f8 FROM edge f WHERE f.k = e.k AND f.k > 3) FROM edge e WHERE k < 6 ORDER BY k
+SELECT k FROM ids i WHERE EXISTS (SELECT 1 FROM ids j WHERE j.u = i.u AND j.b = i.b) ORDER BY k
+SELECT count(*), sum((SELECT s.lot FROM syms s WHERE s.lot = b.grp)) FROM big b
+SELECT count(*) FROM big b WHERE v > (SELECT avg(c.v) FROM big c WHERE c.grp = b.grp AND c.sym = b.sym)
+SELECT id, (SELECT name FROM syms s WHERE s.sym = t.sym LIMIT 1) FROM trades t WHERE id IN (SELECT max(id) FROM trades) ORDER BY id
+SELECT t.id, (SELECT u.id FROM trades u WHERE u.sym = t.sym AND u.qty > 250) AS top FROM trades t ORDER BY t.id
+SELECT t.id, (SELECT u.px FROM trades u WHERE u.day = t.day AND u.sym = t.sym AND u.id = t.id) FROM trades t WHERE NOT EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym AND s.lot > 60) ORDER BY t.id
+SELECT id FROM trades t WHERE (SELECT count(*) FROM trades u WHERE u.sym = t.sym) = 1 OR (SELECT count(*) FROM syms s WHERE s.sym = t.sym) = 0 ORDER BY id
+SELECT s.name, (SELECT count(*) FROM trades t WHERE t.sym = s.sym) AS n FROM syms s WHERE (SELECT count(*) FROM trades t WHERE t.sym = s.sym) > 0 ORDER BY n DESC, s.name LIMIT 2
+SELECT DISTINCT (SELECT s.name FROM syms s WHERE s.sym = t.sym) AS name FROM trades t WHERE ok ORDER BY name
+SELECT id, CASE WHEN EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.day = t.day AND u.id <> 1) THEN 'pair' ELSE 'one' END FROM trades t ORDER BY id

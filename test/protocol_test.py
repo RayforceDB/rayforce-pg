@@ -153,6 +153,15 @@ assert kinds == "1tT2DCZ", (kinds, bodies)
 assert bodies[1] == struct.pack("!HIII", 3, 20, 23, 23), bodies[1]
 assert bodies[4].endswith(b"2"), bodies[4]
 
+# And in one tied to the row around it by a column, which is joined to it.
+kinds, bodies = answer(sock, parse(b"", b"SELECT id, (SELECT count(*) FROM trades u WHERE u.id = "
+                                        b"t.id AND u.qty > $1) FROM trades t WHERE EXISTS (SELECT "
+                                        b"1 FROM trades u WHERE u.id = t.id AND u.sym = t.sym AND "
+                                        b"u.id < $2) ORDER BY id"),
+                       describe(b"S", b""), bind(b"", b"", [b"50", b"3"]), execute(b"", 0), SYNC)
+assert kinds == "1tT2DDCZ", (kinds, bodies)
+assert bodies[1] == struct.pack("!HII", 2, 20, 23), bodies[1]
+
 # What a statement is described as is what its rows come as: a client that
 # asks of the statement alone, and in binary, is not refused its rows.
 answer(sock, query(b"CREATE TABLE mixed (h smallint, a int, b bigint, f float8, r real, "
