@@ -78,6 +78,12 @@ with Session(engine) as s:
              .order_by(Order.id.desc())), [4, 2, 1])
     same(s.scalars(select(Order.sym).where(Order.sym.like("S%")).distinct()
                    .order_by(Order.sym)).all(), ["S0", "S1", "S2"])
+    same(ids(select(Order).where(Order.sym.contains("1")).order_by(Order.id)), [1, 4])
+    same(ids(select(Order).where(Order.sym.startswith("S2")).order_by(Order.id)), [2, 5])
+    same(ids(select(Order).where(Order.sym.endswith("0")).order_by(Order.id)), [3])
+    same(s.execute(select(func.date_trunc("month", Order.ts), func.count())
+                   .group_by(func.date_trunc("month", Order.ts))).all(),
+         [(datetime.datetime(2026, 1, 1), 5)])
     same(s.execute(select(Order.sym, func.count(), func.sum(Order.qty)).group_by(Order.sym)
                    .order_by(Order.sym)).all(), [("S0", 1, 30), ("S1", 2, 50), ("S2", 2, 70)])
     same(s.scalar(select(func.count()).select_from(Order)), 5)

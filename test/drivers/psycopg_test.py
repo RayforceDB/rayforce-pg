@@ -64,6 +64,12 @@ with conn.cursor() as cur:
                     [(2, "two", False, u), (3, None, True, u)])
     same(rows("SELECT a, b, c, d, e, f, g FROM drv ORDER BY a", binary=True),
          [row, (2, "two", None, None, None, False, u), (3, None, None, None, None, True, u)])
+    # A list goes as an array, in text and in binary.
+    same(rows("SELECT a FROM drv WHERE a = ANY(%s) ORDER BY a", ([1, 3, 9],)), [(1,), (3,)])
+    cur.execute("SELECT a FROM drv WHERE a = ANY(%s) AND b = ANY(%s)", ([1, 2], ["two", 'x"y, z']),
+                binary=True)
+    same(cur.fetchall(), [(2,)])
+    same(rows("SELECT a FROM drv WHERE a = ANY(%s)", ([],)), [])
     cur.execute("UPDATE drv SET c = %s WHERE a > %s", (9.5, 1))
     same(cur.rowcount, 2)
     cur.execute("DELETE FROM drv WHERE b = %s", ("two",))

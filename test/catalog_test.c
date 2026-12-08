@@ -182,7 +182,7 @@ int main(void) {
          "ORDER BY 2",
          "id|1\nit's \"x\"|2\n");
   expect("SELECT row_number() OVER (ORDER BY a.attnum) FROM pg_attribute a",
-         "ERROR 0A000 function row_number");
+         "ERROR 0A000 a window function");
   expect("SELECT count(*) FROM pg_type t WHERE t.typrelid = 0 OR (SELECT c.relkind = 'c' "
          "FROM pg_class c WHERE c.oid = t.typrelid)",
          "13\n");

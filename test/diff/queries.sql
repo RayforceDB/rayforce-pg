@@ -289,3 +289,13 @@ SELECT day, count(*) FROM trades WHERE date_trunc('day', ts) = day::timestamp GR
 SELECT date_trunc('month', ts) AS m, count(*) FROM trades GROUP BY date_trunc('month', ts) ORDER BY m
 # What is taken from a timestamp or a date and has no type is one more.
 SELECT timestamp '2026-07-11 10:00:00' - '2026-07-10 10:00:00' = interval '24 hours', date '2026-07-11' - '2026-07-10'
+# A list as an array in text, as drivers send one.
+SELECT id FROM trades WHERE id = ANY ('{1,2,9}') AND sym = ANY ('{AAPL,"MSFT"}'::text[]) ORDER BY id
+SELECT id FROM trades WHERE id = ANY ('{}'::bigint[]) OR NOT (qty = ANY ('{100, 250}')) ORDER BY id
+SELECT id FROM trades WHERE day = ANY ('{2026-07-10}'::date[]) AND px = ANY ('{190.25,1.5,410}') ORDER BY id
+# A pattern put together of constants.
+SELECT id FROM trades WHERE sym LIKE '%' || 'A' || '%' AND sym NOT LIKE 'M' || '%' ORDER BY id
+# UNION ALL of numbers of two kinds.
+SELECT id FROM trades WHERE id < 3 UNION ALL SELECT 7::int UNION ALL SELECT 8::smallint ORDER BY 1
+SELECT px FROM trades WHERE id = 1 UNION ALL SELECT 0 UNION ALL SELECT qty FROM trades WHERE id = 2 ORDER BY 1
+SELECT 'n' AS kind, lot FROM syms UNION ALL SELECT sym, qty FROM trades WHERE id = 1 ORDER BY 2, 1

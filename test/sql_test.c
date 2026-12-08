@@ -898,7 +898,33 @@ int main(void) {
      "(select {from: Trades _c0: Sym where: (and (like (upper Sym) \"*A?1*\") "
      "(== (lower Sym) \"ab\"))})",
      "Sym");
-  bad("SELECT sym FROM trades WHERE qty > ANY (ARRAY[1, 2])", "0A000", "this ANY form");
+  bad("SELECT sym FROM trades WHERE qty > ANY (ARRAY[1, 2])", "0A000",
+      "with an operator other than =");
+  /* The array a driver sends for a list: text once it has its value, a
+   * parameter of text before. */
+  ok("SELECT sym FROM trades WHERE qty = ANY ('{1, 2,\"3\"}') AND sym = ANY ('{a,\"b c\"}'::text[])",
+     "(select {from: Trades _c0: Sym where: (and (in Qty [1 2 3]) (in Sym [\"a\" \"b c\"]))})",
+     "Sym");
+  ok("SELECT sym FROM trades WHERE qty = ANY ('{}')",
+     "(select {from: Trades _c0: Sym where: (and (nil? Qty) (not (nil? Qty)))})", "Sym");
+  describes("SELECT sym FROM trades WHERE qty = ANY ($1) AND sym LIKE '%' || $2 || '%' AND "
+            "date_trunc($3, ts) = ts",
+            (int8_t[]){RAY_STR, RAY_STR, RAY_STR}, 3, (int8_t[]){RAY_SYM}, 1);
+  bad("SELECT sym FROM trades WHERE qty = ANY ('1,2')", "22P02", "malformed array literal");
+  bad("SELECT sym FROM trades WHERE qty = ANY ('{1,{2}}')", "22P02", "malformed array literal");
+  /* A pattern put together of constants is one. */
+  ok("SELECT sym FROM trades WHERE sym LIKE '%' || 'a' || '%'",
+     "(select {from: Trades _c0: Sym where: (like Sym \"*a*\")})", "Sym");
+  /* The sides of a UNION ALL are made of one type where numbers differ. */
+  ok("SELECT qty FROM trades UNION ALL SELECT 1 UNION ALL SELECT px FROM trades",
+     "(select {from: (union-all (select {from: (select {from: (union-all (select {from: Trades "
+     "_c0: Qty}) (select {from: (table [_] (list [0])) _c0: 1}))}) _c0: (as 'F64 _c0)}) (select "
+     "{from: Trades _c0: Px}))})",
+     "Qty");
+  bad("SELECT sym FROM trades UNION ALL SELECT qty FROM trades", "42804",
+      "a cast on one side makes them one");
+  bad("SELECT sym, sum(qty) OVER (ORDER BY ts) FROM trades", "0A000", "a window function");
+  bad("SELECT sym, row_number() OVER () FROM trades", "0A000", "a window function");
   bad("SELECT a.b.c.d FROM trades", "0A000", "this column reference");
   describes("INSERT INTO trades (sym, qty, ok) VALUES ($1::VARCHAR, $2::BIGINT, $3)",
             (int8_t[]){RAY_SYM, RAY_I64, RAY_BOOL}, 3, NULL, 0);
