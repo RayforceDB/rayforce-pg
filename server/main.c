@@ -59,6 +59,10 @@
 
 #define RPG_VERSION "0.1.2"
 #define MAX_CLIENTS 256 /* the core serves at most 256 IPC connections */
+/* Of them, as many may be yet to log in: one more, and the one that has
+ * waited longest is let go. Those logged in are not theirs to crowd out. */
+#define MAX_WAITING 64
+#define MAX_STMTS 4096 /* prepared statements a client may hold */
 
 enum { ST_STARTUP, ST_PASSWORD, ST_READY };
 
@@ -609,6 +613,10 @@ static void on_parse(client_t *c, const rpg_msg_t *m) {
   }
   if (old >= 0)
     drop_stmt(c, old);
+  if (c->nstmts >= MAX_STMTS) {
+    ext_error(c, "53400", "more than %d prepared statements are not kept", MAX_STMTS);
+    return;
+  }
   if (!ext_schema(c, &schema))
     return;
 
@@ -1109,10 +1117,23 @@ static void accept_client(int lfd) {
   int fd = accept(lfd, NULL, NULL);
   if (fd < 0)
     return;
-  client_t *c = NULL;
-  for (int i = 0; i < MAX_CLIENTS && c == NULL; i++)
-    if (clients[i].fd < 0)
-      c = &clients[i];
+  client_t *c = NULL, *waited = NULL;
+  int waiting = 0;
+  for (int i = 0; i < MAX_CLIENTS; i++) {
+    if (clients[i].fd < 0) {
+      c = c ? c : &clients[i];
+    } else if (clients[i].state != ST_READY) {
+      waiting++;
+      if (waited == NULL || clients[i].since < waited->since)
+        waited = &clients[i];
+    }
+  }
+  /* Too many are yet to log in, or there is no room: the one of them that
+   * has waited longest gives its place up. */
+  if (waited != NULL && (c == NULL || waiting >= MAX_WAITING)) {
+    client_close(waited);
+    c = c ? c : waited;
+  }
   int on = 1;
   if (c == NULL || fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
     rpg_buf_t b = {0};
