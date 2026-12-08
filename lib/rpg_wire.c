@@ -373,6 +373,8 @@ bool rpg_read_bind(const rpg_msg_t *m, rpg_bind_t *out) {
   out->formats = take(&r, (size_t)out->nformats * 2);
   out->nparams = take_count(&r);
   out->params = r.p;
+  out->seen = NULL;
+  out->nseen = 0;
   for (int i = 0; i < out->nparams && !r.bad; i++) {
     const uint8_t *p = take(&r, 4);
     uint32_t n = p ? rpg_load_u32(p) : 0;
@@ -389,17 +391,20 @@ static int16_t format_at(const uint8_t *formats, int n, int i) {
   return p != NULL && (n == 1 || i < n) ? (int16_t)(p[0] << 8 | p[1]) : 0;
 }
 
-int16_t rpg_bind_param(const rpg_bind_t *b, int i, const uint8_t **data,
-                       size_t *len) {
-  const uint8_t *p = b->params;
-  for (int k = 0;; k++) {
+int16_t rpg_bind_param(rpg_bind_t *b, int i, const uint8_t **data, size_t *len) {
+  /* from where the last one asked for was found, when this is not before it */
+  const uint8_t *p = b->seen != NULL && i >= b->nseen ? b->seen : b->params;
+  for (int k = p == b->params ? 0 : b->nseen;; k++) {
     uint32_t n = rpg_load_u32(p);
-    p += 4;
     if (k == i) {
+      b->seen = p;
+      b->nseen = i;
+      p += 4;
       *data = n == UINT32_MAX ? NULL : p;
       *len = n == UINT32_MAX ? 0 : n;
       return format_at(b->formats, b->nformats, i);
     }
+    p += 4;
     if (n != UINT32_MAX)
       p += n;
   }

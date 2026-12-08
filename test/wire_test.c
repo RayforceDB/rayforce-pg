@@ -194,6 +194,11 @@ static void test_extended(void) {
   CHECK(rpg_bind_param(&b, 0, &data, &len) == 0 && len == 2 && memcmp(data, "ab", 2) == 0);
   CHECK(rpg_bind_param(&b, 1, &data, &len) == 1 && len == 4 && data[3] == 7);
   CHECK(rpg_bind_param(&b, 2, &data, &len) == 0 && data == NULL);
+  /* in any order, though found fastest one after another */
+  CHECK(rpg_bind_param(&b, 1, &data, &len) == 1 && len == 4 && data[3] == 7);
+  CHECK(rpg_bind_param(&b, 0, &data, &len) == 0 && len == 2 && memcmp(data, "ab", 2) == 0);
+  CHECK(rpg_bind_param(&b, 2, &data, &len) == 0 && data == NULL);
+  CHECK(rpg_bind_param(&b, 2, &data, &len) == 0 && data == NULL);
   CHECK(rpg_bind_result_format(&b, 0) == 1 && rpg_bind_result_format(&b, 9) == 1);
   /* no formats: all text */
   m = MSG("\0\0\0\0\0\1\0\0\0\1x\0\0");

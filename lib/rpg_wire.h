@@ -162,13 +162,15 @@ typedef struct {
   const uint8_t *params;
   int nresults; /* formats of the result's columns, counted likewise */
   const uint8_t *results;
+  const uint8_t *seen; /* rpg_bind_param's own: where parameter nseen is */
+  int nseen;
 } rpg_bind_t;
 
 bool rpg_read_bind(const rpg_msg_t *m, rpg_bind_t *out);
 /* Parameter i: its format (0 text, 1 binary) and bytes, *data NULL for a
- * NULL. */
-int16_t rpg_bind_param(const rpg_bind_t *b, int i, const uint8_t **data,
-                       size_t *len);
+ * NULL. One after another they are found in the time of going through
+ * them once. */
+int16_t rpg_bind_param(rpg_bind_t *b, int i, const uint8_t **data, size_t *len);
 int16_t rpg_bind_result_format(const rpg_bind_t *b, int col);
 
 /* Describe and Close name a statement ('S') or a portal ('P'). */
