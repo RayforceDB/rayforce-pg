@@ -4,11 +4,48 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+What an independent review found, first part: what lost rows or stopped
+the service.
+
 ### Bug fixes
+
+- **A column or a table named `n` no longer misleads `UPDATE` and
+  `DELETE`.** The count of the rows changed was kept under that name in
+  the Rayfall: `DELETE FROM t WHERE n = 1` deleted every row or none,
+  `UPDATE t SET n = n + 1` set every row to one number, and `DELETE FROM n`
+  left no table `n` at all. A table named `r` met the same with
+  `DELETE ... RETURNING`. No name is used now.
+- **`UPDATE` of a column named `from`, `where` or `by` is refused**
+  (`0A000`). rayforce read the assignment as its own clause:
+  `UPDATE t SET "where" = true WHERE a = 3` answered `UPDATE 1` and
+  changed nothing.
+- **A client could end the service** with Parse of `DEALLOCATE x`,
+  Describe of the statement, and Bind.
+- **Nested expressions no longer multiply the Rayfall.** An integer
+  division or `%`, `round()`, a cast of a float to an integer, `COALESCE`,
+  `NULLIF`, `BETWEEN`, `IN` and `CASE x WHEN` wrote their operand two to
+  five times, so each level of nesting multiplied the text: ten divisions
+  in a row, 74 bytes of SQL, held every client for minutes. An operand
+  that is more than a name or a constant is written once, as the argument
+  of a function.
+- **Describe of a portal no longer runs a statement that writes.**
+  `INSERT ... RETURNING` was run by Bind and Describe alone, with no
+  Execute. A statement that reads is still run then, to tell the types of
+  its result as they are.
+- **After an error in the extended protocol a Query is passed over until
+  Sync**, as every other message is. It was run.
+- **A parameter in the `ON` of an outer join is counted**:
+  `... LEFT JOIN u ON t.id = u.id AND u.x > $1` was refused at Bind
+  (`08P01`), the statement having been taken to have no parameters.
 
 - **`make` builds again when the compiler or its flags change.** `make test
   CFLAGS=-fsanitize=address` after a plain `make test` ran the binaries that
   were there, built without it.
+
+### Notes
+
+- **`make e2e` sends the service random batches of protocol messages**
+  (`test/protocol_fuzz.py`), which is how the crash above was found.
 
 ## **`0.1.2`**
 
