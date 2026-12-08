@@ -218,7 +218,7 @@ rpg_sql_parsed_free(p);
 SELECT sym, qty FROM trades WHERE qty >  150  AND sym =  'it''s' 
 (select {from: Trades _c0: Sym _c1: Qty where: (and (> Qty 150) (== Sym "it's"))})
 0: (select {from: Trades _c0: Sym}) [SELECT]
-1: ((fn [n] (do (set Trades (take Trades 0)) n)) (count Trades)) [DELETE]
+1: (first (list (count Trades) (set Trades (take Trades 0)))) [DELETE]
 ```
 
 A value is written bare when it is a plain number or a boolean of its

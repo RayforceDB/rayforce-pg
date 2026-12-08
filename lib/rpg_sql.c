@@ -3438,18 +3438,20 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
 
 /* UPDATE and DELETE answer how many rows they changed: counted first, by
  * the same WHERE. `change` is the statement, `where` its WHERE clause as
- * written into it, or empty. */
+ * written into it, or empty. The count is the first of a list whose second
+ * is the change, and not a variable the change is written under: a column
+ * or a table of the variable's name would be taken for it. */
 static void emit_counted(tr_t *t, rpg_buf_t *change, rpg_buf_t *where) {
-  emit(t, "((fn [n] (do ");
-  emit_buf(t, change);
-  emit(t, " n)) (count ");
+  emit(t, "(first (list (count ");
   if (where->len > 0) {
     EMIT(t, "(select {from: ", t->table->name);
     emit_buf(t, where);
-    emit(t, "})))");
+    emit(t, "})) ");
   } else {
-    EMIT(t, t->table->name, "))");
+    EMIT(t, t->table->name, ") ");
   }
+  emit_buf(t, change);
+  emit(t, "))");
   rpg_buf_free(where);
 }
 
@@ -3520,6 +3522,12 @@ static void tr_update(tr_t *t, const PgQuery__UpdateStmt *u, rpg_sql_t *stmt) {
       fail(t, RPG_AMBIGUOUS, "column \"%s\" is ambiguous", r->name);
     else if (r->val->node_case == PG_QUERY__NODE__NODE_SET_TO_DEFAULT)
       unsupported(t, "DEFAULT");
+    else if (strcmp(t->table->cols[c].name, "from") == 0 ||
+             strcmp(t->table->cols[c].name, "where") == 0 ||
+             strcmp(t->table->cols[c].name, "by") == 0)
+      /* rayforce's update reads these as its own, not as a column to set */
+      fail(t, RPG_UNSUPPORTED, "UPDATE of a column named \"%s\" is not supported",
+           t->table->cols[c].name);
     else if (u->n_returning_list > 0 && mentions(&where, t->table->cols[c].name))
       /* the rows are read back by the WHERE, which must find them again */
       unsupported(t, "UPDATE ... RETURNING that sets a column of its WHERE");
@@ -3579,11 +3587,11 @@ static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
     /* the rows as they were, read before they go */
     rpg_buf_t rows;
     returning(t, d->returning_list, d->n_returning_list, d->relation, d->where_clause, stmt, &rows);
-    emit(t, "((fn [r] (do ");
-    emit_buf(t, &change);
-    emit(t, " r)) ");
+    emit(t, "(first (list ");
     emit_buf(t, &rows);
-    emit(t, ")");
+    emit(t, " ");
+    emit_buf(t, &change);
+    emit(t, "))");
     rpg_buf_free(&where);
     strcpy(stmt->tag, "DELETE");
     return;

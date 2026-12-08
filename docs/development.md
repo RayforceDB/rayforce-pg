@@ -88,7 +88,7 @@ ok("SELECT sym FROM trades LIMIT 5", "(select {from: Trades _c0: Sym take: 5})",
    "Sym");
 bad("SELECT sym FROM trades ORDER BY qty NULLS LAST", "0A000", "NULLS LAST");
 does("DELETE FROM trades",
-     "((fn [n] (do (set Trades (take Trades 0)) n)) (count Trades))", "DELETE");
+     "(first (list (count Trades) (set Trades (take Trades 0))))", "DELETE");
 ```
 
 | Helper | Holds that |

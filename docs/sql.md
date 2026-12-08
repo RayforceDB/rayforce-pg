@@ -583,8 +583,8 @@ UPDATE trades SET qty = qty + 1, px = 2, sym = 'z' WHERE qty > 5
 ```
 
 ```
-((fn [n] (do (update {Qty: (+ Qty 1) Px: (as 'F64 2) Sym: "z" from:
-'Trades where: (> Qty 5)}) n)) (count (select {from: Trades where: (> Qty
+(first (list (count (select {from: Trades where: (> Qty 5)})) (update
+{Qty: (+ Qty 1) Px: (as 'F64 2) Sym: "z" from: 'Trades where: (> Qty
 5)})))
 ```
 
@@ -600,13 +600,15 @@ UPDATE narrow SET h = NULL, e = NULL WHERE i = 1
 ```
 
 ```
-((fn [n] (do (update {h: 0Nh e: 0Ne from: 'narrow where: (== i 1)}) n)) (count
-(select {from: narrow where: (== i 1)})))
+(first (list (count (select {from: narrow where: (== i 1)})) (update {h:
+0Nh e: 0Ne from: 'narrow where: (== i 1)})))
 ```
 
 Refused: `UPDATE ... FROM`, `SET x = DEFAULT`, an assignment to a part of
 a column, and a value that cannot be converted to the column's type
-(`UPDATE trades SET day = qty`).
+(`UPDATE trades SET day = qty`). So is the setting of a column named
+`from`, `where` or `by`, which rayforce's `update` reads as its own
+words: `0A000` UPDATE of a column named "where" is not supported.
 
 ## DELETE
 
@@ -615,14 +617,14 @@ DELETE FROM trades WHERE ok
 ```
 
 ```
-((fn [n] (do (delete {from: 'Trades where: Ok}) n)) (count (select {from:
-Trades where: Ok})))
+(first (list (count (select {from: Trades where: Ok})) (delete {from:
+'Trades where: Ok})))
 ```
 
 Without `WHERE` the table is emptied and keeps its columns:
 
 ```
-((fn [n] (do (set Trades (take Trades 0)) n)) (count Trades))
+(first (list (count Trades) (set Trades (take Trades 0))))
 ```
 
 `DELETE ... USING` is refused.

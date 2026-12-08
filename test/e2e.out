@@ -26,4 +26,24 @@ Qty|bigint
 read committed
 UTC
 1700
+CREATE TABLE
+INSERT 0 4
+DELETE 1
+UPDATE 1
+UPDATE 1
+4|4|8
+DELETE 1
+2|3|6
+3|3|3
+ERROR:  UPDATE of a column named "where" is not supported
+ERROR:  UPDATE of a column named "from" is not supported
+DROP TABLE
+CREATE TABLE
+INSERT 0 2
+DELETE 0
+-7|0|0|-2|-6|0
+8|-9|0|2|9|0
+DELETE 2
+0
+DROP TABLE
 ERROR:  a transaction is not supported

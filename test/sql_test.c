@@ -423,16 +423,15 @@ int main(void) {
        "'B8 [true]))) 0)",
        "INSERT 0 1");
   does("UPDATE trades SET qty = qty + 1, px = 2, sym = 'z' WHERE qty > 5",
-       "((fn [n] (do (update {Qty: (+ Qty 1) Px: (as 'F64 2) Sym: \"z\" from: "
-       "'Trades where: (> Qty 5)}) n)) (count (select {from: Trades where: (> Qty "
-       "5)})))",
+       "(first (list (count (select {from: Trades where: (> Qty 5)})) (update {Qty: "
+       "(+ Qty 1) Px: (as 'F64 2) Sym: \"z\" from: 'Trades where: (> Qty 5)})))",
        "UPDATE");
   does("DELETE FROM trades WHERE ok",
-       "((fn [n] (do (delete {from: 'Trades where: Ok}) n)) (count (select {from: "
-       "Trades where: Ok})))",
+       "(first (list (count (select {from: Trades where: Ok})) (delete {from: 'Trades "
+       "where: Ok})))",
        "DELETE");
   does("DELETE FROM trades",
-       "((fn [n] (do (set Trades (take Trades 0)) n)) (count Trades))", "DELETE");
+       "(first (list (count Trades) (set Trades (take Trades 0))))", "DELETE");
 
   does("DEALLOCATE ALL", "0", "DEALLOCATE ALL");
   does("DEALLOCATE s1", "0", "DEALLOCATE");
@@ -511,11 +510,11 @@ int main(void) {
           "(select {from: narrow _c0: h _c1: i where: (< h 3)}))",
           "h,i", "UPDATE");
   returns("DELETE FROM narrow WHERE h = 2 RETURNING i",
-          "((fn [r] (do (delete {from: 'narrow where: (== h 2)}) r)) "
-          "(select {from: narrow _c0: i where: (== h 2)}))",
+          "(first (list (select {from: narrow _c0: i where: (== h 2)}) "
+          "(delete {from: 'narrow where: (== h 2)})))",
           "i", "DELETE");
   returns("DELETE FROM narrow RETURNING h",
-          "((fn [r] (do (set narrow (take narrow 0)) r)) (select {from: narrow _c0: h}))",
+          "(first (list (select {from: narrow _c0: h}) (set narrow (take narrow 0))))",
           "h", "DELETE");
   bad("INSERT INTO dup VALUES (1, 2) RETURNING \"Ab\" + 1", "0A000", "RETURNING of what is not a column");
   bad("INSERT INTO dup VALUES (1, 2) RETURNING nope", "42703", "nope");
@@ -547,8 +546,8 @@ int main(void) {
   bad("INSERT INTO narrow (h) VALUES (40000.5)", "22003", "smallint");
   /* A NULL of each narrow type. */
   does("UPDATE narrow SET h = NULL, e = NULL WHERE i = 1",
-       "((fn [n] (do (update {h: 0Nh e: 0Ne from: 'narrow where: (== i 1)}) n)) (count "
-       "(select {from: narrow where: (== i 1)})))",
+       "(first (list (count (select {from: narrow where: (== i 1)})) "
+       "(update {h: 0Nh e: 0Ne from: 'narrow where: (== i 1)})))",
        "UPDATE");
   /* A uuid's NULL is the uuid of all zeros: NULL is stored as it, and it is
    * refused as a constant, however written. */
@@ -559,8 +558,8 @@ int main(void) {
        "(do (insert 'narrow (list (as 'I16 [1]) (as 'I32 [0Nl]) (as 'F32 [0Nl]) (as 'GUID "
        "[\"00000000-0000-0000-0000-000000000000\"]))) 0)", "INSERT 0 1");
   does("UPDATE narrow SET u = NULL WHERE h = 1", 
-       "((fn [n] (do (update {u: (as 'GUID \"00000000-0000-0000-0000-000000000000\") from: "
-       "'narrow where: (== h 1)}) n)) (count (select {from: narrow where: (== h 1)})))", "UPDATE");
+       "(first (list (count (select {from: narrow where: (== h 1)})) (update {u: (as 'GUID "
+       "\"00000000-0000-0000-0000-000000000000\") from: 'narrow where: (== h 1)})))", "UPDATE");
   bad("INSERT INTO narrow (u) VALUES ('00000000-0000-0000-0000-000000000000')", "22003",
       "out of range for type uuid");
   bad("UPDATE narrow SET u = '{00000000000000000000000000000000}'", "22003", "uuid");
