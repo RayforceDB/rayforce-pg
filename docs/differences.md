@@ -86,6 +86,25 @@ SELECT count(v), count(*) FROM n;
 -- rayforce-pg:  4 | 4
 ```
 
+These meet in an outer join, where the side that has no row is NULL.
+The usual count of what each row is joined to is then 1 and not 0, and a
+comparison in `WHERE` keeps the rows it drops in PostgreSQL:
+
+```sql
+SELECT d.name, count(e.id) FROM dept d LEFT JOIN emp e ON e.dept_id = d.id
+GROUP BY d.name;
+-- PostgreSQL:   empty | 0
+-- rayforce-pg:  empty | 1
+
+SELECT d.name FROM dept d LEFT JOIN emp e ON e.dept_id = d.id
+WHERE e.salary < 100;
+-- PostgreSQL:   no row for a department without employees
+-- rayforce-pg:  a row for each of them
+```
+
+`count(*)` over an inner join, and `WHERE e.id IS NOT NULL`, answer as
+PostgreSQL does.
+
 `IS NULL`, `IS NOT NULL` and `coalesce` find it as in PostgreSQL, and
 `min`, `max` and `avg` pass over it as in PostgreSQL: `SELECT min(v),
 max(v), avg(v) FROM n` is -5, 10 and 2.5 from both.
@@ -141,6 +160,18 @@ INSERT INTO f (k) VALUES (1);
 -- rayforce-pg:  ERROR 0A000: column "b" cannot hold a NULL
 ```
 
+A `boolean` read from the side of an outer join that has no row is
+therefore `false`, and not NULL:
+
+```sql
+SELECT d.name, e.active FROM dept d LEFT JOIN emp e ON e.dept_id = d.id;
+-- PostgreSQL:   empty | NULL
+-- rayforce-pg:  empty | f
+```
+
+`WHERE NOT e.active` then finds the row, and `WHERE e.active IS NULL`
+does not.
+
 ## The uuid of all zeros is a uuid's NULL
 
 A NULL given to a `uuid` column is stored as the uuid of all zeros and
@@ -156,15 +187,16 @@ INSERT INTO f VALUES (3, true, '00000000-0000-0000-0000-000000000000');
 
 ## Integers do not overflow into an error
 
-`smallint` wraps around, `integer` widens to `bigint`, and `bigint` runs
-into its null.
+The sum, the difference and the product of `smallint` and `integer`
+values are a `bigint`, and so do not overflow; a `bigint` runs into its
+null.
 
 ```sql
 CREATE TABLE w (h smallint, i int, l bigint);
 INSERT INTO w VALUES (32767, 2147483647, 9223372036854775807);
 SELECT h + h, i + 1, l + 1 FROM w;
 -- PostgreSQL:   ERROR 22003: smallint out of range
--- rayforce-pg:  -2 | 2147483648 | NULL
+-- rayforce-pg:  65534 | 2147483648 | NULL
 
 SELECT 2147483647 + 1;
 -- PostgreSQL:   ERROR 22003: integer out of range
@@ -173,6 +205,14 @@ SELECT 2147483647 + 1;
 SELECT 9223372036854775807 + 1;
 -- PostgreSQL:   ERROR 22003: bigint out of range
 -- rayforce-pg:  NULL
+```
+
+A value that does not fit the type it is cast to, or the column it is
+stored in, is refused as PostgreSQL refuses it:
+
+```sql
+SELECT (h + h)::smallint FROM w;
+-- both:  ERROR 22003: smallint out of range
 ```
 
 ## The least integer is refused
@@ -313,6 +353,27 @@ SELECT upper(s), lower('ЮНИКОД Abc') FROM edge WHERE k = 8;
 -- PostgreSQL:   ЮНИКОД ✓ 日本 | юникод abc
 -- rayforce-pg:  юникод ✓ 日本 | ЮНИКОД abc
 ```
+
+## Text is counted and compared in bytes
+
+`substr` counts bytes and not characters, the `_` of `LIKE` stands for
+one byte, and `ILIKE` folds the letters of ASCII alone. Of text in
+ASCII the answers are PostgreSQL's; of other text they are not, and a
+`substr` may cut a character in two, which a client then refuses to read
+as UTF-8.
+
+```sql
+SELECT substr('日本語', 1, 2);
+-- PostgreSQL:   日本
+-- rayforce-pg:  two bytes of the three of 日
+
+SELECT 'ünï' LIKE '_nï';
+-- PostgreSQL:   t
+-- rayforce-pg:  f
+```
+
+Text is ordered and compared by its bytes, as PostgreSQL does under the
+collation `C`: every capital letter of ASCII is before every small one.
 
 ## Names keep their case
 

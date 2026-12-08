@@ -4,10 +4,29 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
-What an independent review found, first part: what lost rows or stopped
-the service.
+What an independent review found: first what lost rows or stopped the
+service, then answers that were wrong.
 
 ### Bug fixes
+
+- **A cast to a narrower type refuses what does not fit** (`22003`), as
+  PostgreSQL does: `70000::smallint` was `4464`, `1e10::int` was
+  `2147483647`, and `UPDATE t SET h = a * 1000` stored what was left of
+  the product. The same of `float8` to `real`.
+- **A quoted number is read in the type it is cast to**, and refused when
+  out of its range: `'32768'::smallint` was `32768`, a `bigint`.
+- **Two `smallint` or two `integer` values no longer wrap round when
+  added, subtracted or multiplied**: the result is a `bigint`, as it
+  already was of a column and a constant. `SELECT a + a` of `2147483647`
+  was `-2`.
+- **A statement is described with the types its rows have.** A client that
+  trusts the description of the statement was refused its rows
+  (`XX000` column is not of the type described) for `CASE` and `COALESCE`
+  of an integer and a float, for `date - date`, `timestamp - timestamp`,
+  `date + time`, `1 + date`, `-x` of an `integer`, and for sums of
+  `integer` or `real` columns.
+- **A parameter that divides or is divided is taken**: `a / $1` and
+  `a % $1` were refused.
 
 - **A column or a table named `n` no longer misleads `UPDATE` and
   `DELETE`.** The count of the rows changed was kept under that name in
@@ -44,6 +63,10 @@ the service.
 
 ### Notes
 
+- **Differences that were not told of are told of** in
+  `docs/differences.md`: text is counted and compared in bytes (`substr`,
+  the `_` of `LIKE`), and a `boolean` of the side of an outer join that
+  has no row is `false`.
 - **`make e2e` sends the service random batches of protocol messages**
   (`test/protocol_fuzz.py`), which is how the crash above was found.
 

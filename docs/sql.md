@@ -483,7 +483,7 @@ this type is not supported).
 | --- | --- |
 | `upper(text)`, `lower(text)` | of ASCII letters alone |
 | `trim(text)`, `btrim(text)` | of spaces at both ends; no `ltrim`, `rtrim` |
-| `substr(text, from, count)`, `substring(text from n for count)` | `from` a constant of 1 or more; the count is required |
+| `substr(text, from, count)`, `substring(text from n for count)` | `from` a constant of 1 or more; the count is required; both count bytes |
 | `replace(text, from, to)` | |
 | `octet_length(text)` | the length in bytes; there is no `length()` |
 | `format(template, text...)` | `%s` and `%%` alone, of text |

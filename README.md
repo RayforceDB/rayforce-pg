@@ -254,11 +254,14 @@ mistake; `test/diff/divergent.sql` has a statement for each:
   is `x`. `sum()` of no rows, or of
   NULLs alone, is 0.
 - An empty string is NULL. `bool` has no NULL: an `INSERT` that gives a
-  `bool` column a NULL, or leaves the column out, is refused.
+  `bool` column a NULL, or leaves the column out, is refused, and a `bool`
+  of the side of an outer join that has no row is `false`.
+- Text is counted and compared in bytes: `substr` and the `_` of `LIKE`
+  count bytes, not characters.
 - The uuid of all zeros is a uuid's NULL: NULL is stored as it, and that
   uuid is refused as a constant (SQLSTATE `22003`), as the least value of
   each integer type is.
-- Integers do not overflow into an error: `int2` wraps, `int4` widens to
+- Integers do not overflow into an error: sums of `int2` and `int4` are an
   `int8`, `int8` runs into NULL. The least value of each integer type is its
   NULL, and is refused as a constant.
 - Division by zero is NULL.
