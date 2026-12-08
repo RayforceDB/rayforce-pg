@@ -172,6 +172,17 @@ static void bad(const char *sql, const char *sqlstate, const char *text) {
   rpg_sql_free(&r);
 }
 
+/* `head`, `part` n times, `tail`. */
+static const char *repeated(const char *head, const char *part, int n, const char *tail) {
+  static char sql[600000];
+  size_t at = (size_t)snprintf(sql, sizeof sql, "%s", head);
+  for (int i = 0; i < n && at < sizeof sql; i++)
+    at += (size_t)snprintf(sql + at, sizeof sql - at, "%s", part);
+  if (at < sizeof sql)
+    snprintf(sql + at, sizeof sql - at, "%s", tail);
+  return sql;
+}
+
 int main(void) {
   ray_runtime_t *rt = ray_runtime_create(0, NULL);
   ray_t *t = ray_eval_str(
@@ -842,6 +853,17 @@ int main(void) {
   chain(300, NULL);
   chain(1000, "54001");
   chain(100000, "54001");
+  /* A comma inside a bracket ends no run around it; brackets and set
+   * operations go only so deep; a result and a table only so wide. */
+  bad(repeated("SELECT coalesce(1, 1)", " + coalesce(1, 1)", 20000, ""), "54001",
+      "with no comma between");
+  bad(repeated("SELECT 1, 1", " UNION ALL SELECT 1, 1", 20000, ""), "54001", "set operations");
+  bad(repeated("SELECT x FROM ", "(SELECT 1 AS x, 2 FROM ", 1500, "trades"), "54001",
+      "brackets more than 200 deep");
+  bad(repeated("SELECT qty", ", qty", 1600, " FROM trades"), "54011",
+      "target lists can have at most 1600 entries");
+  bad(repeated("CREATE TABLE w (c int", ", c int", 1600, ")"), "54011",
+      "tables can have at most 1600 columns");
   /* As drivers and ORMs write it: a column under its schema and table, a
    * list as an array, a cast on each value. */
   ok("SELECT public.trades.sym FROM public.trades WHERE "
