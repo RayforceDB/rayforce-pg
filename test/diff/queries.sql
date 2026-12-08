@@ -163,3 +163,32 @@ SELECT id, sym FROM big ORDER BY id LIMIT 3 OFFSET 19998
 UPDATE big SET v = v + 1 WHERE grp = 3
 DELETE FROM big WHERE id % 2 = 0 AND grp > 50
 SELECT count(*), sum(v), sum(id) FROM big
+# Dates and times: the clock, parts, truncation and intervals.
+SELECT count(*) FROM trades WHERE ts < now() - interval '1 day' AND day <= current_date
+SELECT now() > timestamp '2026-01-01', current_date > date '2026-01-01', current_date - current_date, localtimestamp - localtimestamp < interval '1 second'
+SELECT id, date_trunc('year', ts), date_trunc('quarter', ts), date_trunc('month', ts), date_trunc('week', ts) FROM trades ORDER BY id
+SELECT id, date_trunc('day', ts), date_trunc('hour', ts), date_trunc('minute', ts), date_trunc('second', ts) FROM trades ORDER BY id
+SELECT id, date_trunc('month', day::timestamp), date_trunc('WEEK', day::timestamp), ts::date FROM trades ORDER BY id
+SELECT id, ts::time, ts::time + interval '25 hours' FROM trades WHERE id IN (2, 3, 6) ORDER BY id
+SELECT id, date_part('year', ts), date_part('quarter', day), date_part('month', day), date_part('day', ts), date_part('doy', day) FROM trades ORDER BY id
+SELECT id, date_part('dow', day), date_part('isodow', day), date_part('hour', ts), date_part('minute', ts), date_part('second', ts), date_part('epoch', ts) FROM trades ORDER BY id
+SELECT k, date_part('hour', t), date_part('minute', t), date_part('second', t), date_part('epoch', t), date_part('epoch', d), date_part('dow', d) FROM edge WHERE k BETWEEN 3 AND 5 ORDER BY k
+SELECT id, extract(year FROM day), extract(month FROM ts), extract(dow FROM ts), extract(hour FROM ts) FROM trades ORDER BY id
+SELECT id, ts + interval '1 day', ts - interval '90 minutes', day + interval '1 hour', day - interval '1 week 2 days 03:04:05.5' FROM trades ORDER BY id
+SELECT k, t + interval '1 hour', t - interval '30 s', interval '23:59:59.5' + t, t + '1 minute', ts + interval '00:00:00.000001' FROM edge WHERE k BETWEEN 3 AND 5 ORDER BY k
+SELECT id, ts + interval '1 h' * 2, ts + 2 * interval '1.5 hours', ts + interval '1 day' / 4, ts - interval '3 hours ago' FROM trades ORDER BY id
+SELECT id FROM trades WHERE ts BETWEEN timestamp '2026-07-11 00:00:00' - interval '1 day' AND timestamp '2026-07-11 00:00:00' + interval '12 hours' ORDER BY id
+SELECT id FROM trades WHERE ts - interval '1 day' > day::timestamp - interval '20 hours' ORDER BY id
+SELECT date_trunc('month', ts), count(*), sum(qty) FROM trades GROUP BY date_trunc('month', ts) ORDER BY 1
+SELECT date_part('year', day), count(*) FROM trades GROUP BY 1 ORDER BY 1
+SELECT floor(date_part('epoch', ts) / 86400) * 86400, count(*) FROM trades GROUP BY 1 ORDER BY 1
+SELECT id, CASE WHEN ts > now() - interval '1000000 hours' THEN 'new' ELSE 'old' END FROM trades ORDER BY id
+SELECT ts + interval '1 day' = timestamp '2026-07-12 00:00:00', interval '1 day' = interval '24 hours', interval '1 h' < interval '61 min' FROM trades WHERE id = 2
+CREATE TABLE stamps (k int, at timestamp, on_day date, span interval)
+INSERT INTO stamps VALUES (1, now(), current_date, '01:30:00'), (2, '2026-07-10 00:00:00', '2026-07-10', interval '-45 minutes'), (3, NULL, NULL, NULL)
+SELECT k, at IS NULL, on_day = current_date, at > now() - interval '1 hour', at + span = timestamp '2026-07-09 23:15:00' FROM stamps WHERE k < 3 ORDER BY k
+UPDATE stamps SET at = at + span * 2 WHERE k = 2
+SELECT at, on_day + span FROM stamps WHERE k = 2
+DELETE FROM stamps WHERE at < now() - interval '1 day' AND at IS NOT NULL
+SELECT k FROM stamps ORDER BY k
+DROP TABLE stamps

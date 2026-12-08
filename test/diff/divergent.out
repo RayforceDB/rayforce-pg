@@ -91,3 +91,13 @@ ERROR:  NaN or Infinity is not supported
 ERROR:  a transaction is not supported
 -- SELECT count(*) FROM edge WHERE k = 20
 0
+-- SELECT interval '1 day 02:00:00', ts - timestamp '2026-07-09 00:00:00' FROM trades WHERE id = 2
+26:00:00|48:00:00
+-- SELECT ts + interval '1 month' FROM trades WHERE id = 2
+ERROR:  an interval of months or years is not supported
+-- SELECT extract(second FROM ts) FROM trades WHERE id = 2
+0
+-- SELECT date_trunc('month', day), to_timestamp(86400) FROM trades WHERE id = 1
+2026-07-01 00:00:00|1970-01-02 00:00:00
+-- SELECT ts::time FROM trades WHERE id = 1
+09:30:00.123

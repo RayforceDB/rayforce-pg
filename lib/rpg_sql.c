@@ -585,6 +585,48 @@ static const char *value_function(const PgQuery__Node *n) {
   }
 }
 
+/* CURRENT_DATE, LOCALTIME and the rest that tell the time, written with no
+ * brackets: the Rayfall that answers one and its type, or NULL. The clock
+ * is rayforce's, in UTC: a timestamp here carries no zone. */
+static const char *clock_function(const PgQuery__Node *n, int8_t *type) {
+  if (n->node_case != PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION)
+    return NULL;
+  switch (n->sqlvalue_function->op) {
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_DATE:
+    *type = RAY_DATE;
+    return "(as 'DATE (.time.utc))";
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME_N:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME_N:
+    *type = RAY_TIME;
+    return "(as 'TIME (.time.utc))";
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP_N:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP:
+  case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP_N:
+    *type = RAY_TIMESTAMP;
+    return "(.time.utc)";
+  default:
+    return NULL;
+  }
+}
+
+/* now() and the functions that are it by another name. */
+static bool is_now(const PgQuery__FuncCall *f, const char *name) {
+  return f->n_args == 0 && f->over == NULL &&
+         (strcmp(name, "now") == 0 || strcmp(name, "transaction_timestamp") == 0 ||
+          strcmp(name, "statement_timestamp") == 0 || strcmp(name, "clock_timestamp") == 0);
+}
+
+/* The time as it is now, by any of its names. */
+static bool is_clock(const PgQuery__Node *n) {
+  int8_t type;
+  return clock_function(n, &type) != NULL ||
+         (n->node_case == PG_QUERY__NODE__NODE_FUNC_CALL && func_name(n->func_call) != NULL &&
+          is_now(n->func_call, func_name(n->func_call)));
+}
+
 /* The rayforce type an expression evaluates to; 0 when it is not known, and
  * for a string literal, whose type PostgreSQL takes from where it stands. */
 static bool is_number(int8_t type) { return is_int(type) || is_float(type); }
@@ -657,6 +699,14 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (strcmp(op, "+") == 0 &&
         ((l == RAY_DATE && r == RAY_TIME) || (l == RAY_TIME && r == RAY_DATE)))
       return RAY_TIMESTAMP;
+    if (l == RAY_TIMESPAN || r == RAY_TIMESPAN) {
+      /* an interval moves a date or a timestamp to a timestamp, and a
+       * time to a time; of a number it is so many times itself */
+      int8_t other = l == RAY_TIMESPAN ? r : l;
+      return other == RAY_DATE || other == RAY_TIMESTAMP ? RAY_TIMESTAMP
+             : other == RAY_TIME                         ? RAY_TIME
+                                                         : RAY_TIMESPAN;
+    }
     if (is_float(l) || is_float(r))
       return RAY_F64;
     if (is_int(l) && is_int(r))
@@ -699,14 +749,22 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     }
     return ty ? ty : text ? RAY_STR : 0;
   }
-  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
-    return value_function(n) != NULL ? RAY_STR : 0;
+  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION: {
+    int8_t clock = 0;
+    (void)clock_function(n, &clock);
+    return clock ? clock : value_function(n) != NULL ? RAY_STR : 0;
+  }
   case PG_QUERY__NODE__NODE_FUNC_CALL: {
     if (column_number(n) != NULL)
       return RAY_I64;
     const char *agg = agg_name(n);
     const PgQuery__FuncCall *f = n->func_call;
     const char *fn = func_name(f);
+    if (agg == NULL && (is_now(f, fn) || strcmp(fn, "date_trunc") == 0 ||
+                        strcmp(fn, "to_timestamp") == 0))
+      return RAY_TIMESTAMP;
+    if (agg == NULL && (strcmp(fn, "extract") == 0 || strcmp(fn, "date_part") == 0))
+      return RAY_F64;
     if (agg == NULL && (strcmp(fn, "round") == 0 || strcmp(fn, "substr") == 0 ||
                         strcmp(fn, "substring") == 0))
       return fn[0] == 'r' ? RAY_F64 : RAY_STR;
@@ -749,6 +807,114 @@ static bool digits(const char **s, int n, int *out) {
     *out = *out * 10 + (**s - '0');
   }
   return true;
+}
+
+/* The digits behind a point at *s as the fraction they are, moving *s past
+ * them; 0 where there is no point. */
+static double fraction(const char **s) {
+  double part = 0, place = 0.1;
+  if (**s != '.')
+    return 0;
+  for ((*s)++; isdigit((unsigned char)**s); (*s)++, place /= 10)
+    part += (**s - '0') * place;
+  return part;
+}
+
+/* An interval as PostgreSQL writes one, in nanoseconds: "1 day 02:03:04.5",
+ * "90 minutes", "-1 week", "3 hours ago"; a number alone is seconds. False
+ * when it is none, or too long; *calendar when it speaks of months or
+ * years, which are no fixed length of time. */
+static bool interval_ns(const char *s, int64_t *out, bool *calendar) {
+  static const struct {
+    const char *names;
+    int64_t ns;
+  } units[] = {
+      {" us usec usecs microsecond microseconds ", 1000},
+      {" ms msec msecs millisecond milliseconds ", 1000000},
+      {" s sec secs second seconds ", 1000000000},
+      {" m min mins minute minutes ", INT64_C(60000000000)},
+      {" h hr hrs hour hours ", INT64_C(3600000000000)},
+      {" d day days ", INT64_C(86400000000000)},
+      {" w week weeks ", INT64_C(604800000000000)},
+      {" mon mons month months y yr yrs year years decade decades dec decs century centuries "
+       "c cent millennium millennia mil mils ",
+       0},
+  };
+  int64_t total = 0;
+  bool any = false;
+  *calendar = false;
+  for (;;) {
+    while (*s == ' ')
+      s++;
+    if (*s == '\0')
+      break;
+    if (any && strcasecmp(s, "ago") == 0) {
+      total = -total;
+      break;
+    }
+    bool minus = *s == '-';
+    if (*s == '-' || *s == '+')
+      s++;
+    /* a number has a digit, before its point or after */
+    if (!isdigit((unsigned char)*s) && !(*s == '.' && isdigit((unsigned char)s[1])))
+      return false;
+    char *end;
+    errno = 0;
+    long long whole = isdigit((unsigned char)*s) ? strtoll(s, &end, 10) : (end = (char *)s, 0);
+    if (errno == ERANGE)
+      return false;
+    double part = 0;
+    int64_t ns = 1000000000;
+    s = end;
+    if (*s == ':') { /* hours:minutes, and seconds if they are there */
+      int min, sec = 0;
+      s++;
+      if (!digits(&s, 2, &min) || min > 59)
+        return false;
+      if (*s == ':' && (s++, !digits(&s, 2, &sec) || sec > 59))
+        return false;
+      part = fraction(&s);
+      if (__builtin_mul_overflow(whole, 3600, &whole) ||
+          __builtin_add_overflow(whole, min * 60 + sec, &whole))
+        return false;
+    } else {
+      part = fraction(&s);
+      while (*s == ' ')
+        s++;
+      size_t len = 0;
+      while (isalpha((unsigned char)s[len]))
+        len++;
+      char word[16];
+      if (len == 0 && *s != '\0')
+        return false; /* a number with no unit is the last thing said */
+      if (len > 0) {
+        if (len > sizeof word - 3)
+          return false;
+        word[0] = ' ';
+        for (size_t i = 0; i < len; i++)
+          word[i + 1] = (char)tolower((unsigned char)s[i]);
+        word[len + 1] = ' ';
+        word[len + 2] = '\0';
+        size_t u = 0;
+        while (u < sizeof units / sizeof *units && strstr(units[u].names, word) == NULL)
+          u++;
+        if (u == sizeof units / sizeof *units)
+          return false;
+        ns = units[u].ns;
+        *calendar = *calendar || ns == 0;
+        s += len;
+      }
+    }
+    int64_t span;
+    if (__builtin_mul_overflow((int64_t)whole, ns, &span) ||
+        __builtin_add_overflow(span, (int64_t)llround(part * (double)ns), &span) ||
+        (minus ? __builtin_sub_overflow(total, span, &total)
+               : __builtin_add_overflow(total, span, &total)))
+      return false;
+    any = true;
+  }
+  *out = total;
+  return any;
 }
 
 static bool date_text(const char **s, char *out, size_t cap) {
@@ -889,9 +1055,20 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
     emit_string(t, s);
     emit(t, ")");
     return;
-  case RAY_TIMESPAN:
-    unsupported(t, "an interval literal");
+  case RAY_TIMESPAN: {
+    int64_t ns;
+    bool calendar;
+    char span[48];
+    if (!interval_ns(s, &ns, &calendar)) {
+      fail(t, RPG_BAD_DATETIME, "invalid input syntax for type interval: \"%s\"", s);
+    } else if (calendar) {
+      unsupported(t, "an interval of months or years");
+    } else {
+      snprintf(span, sizeof span, "(as 'TIMESPAN %lld)", (long long)ns);
+      emit(t, span);
+    }
     return;
+  }
   default:
     break;
   }
@@ -1282,7 +1459,8 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
   bool plain = (is_int(from) && (is_int(to) || is_float(to))) ||
                (is_float(from) && is_float(to)) ||
                ((is_int(from) || from == RAY_BOOL) && to == RAY_STR) ||
-               (from == RAY_TIMESTAMP && to == RAY_DATE);
+               (from == RAY_TIMESTAMP && (to == RAY_DATE || to == RAY_TIME)) ||
+               (from == RAY_DATE && to == RAY_TIMESTAMP);
   bool narrower = (is_int(from) && is_int(to) && to < from) ||
                   (from == RAY_F64 && to == RAY_F32);
   if (plain && narrower) {
@@ -1366,6 +1544,8 @@ static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
   int8_t to = type_named(c->type_name);
   if (to == 0)
     unsupported(t, "this type");
+  else if (to == RAY_TIMESPAN && c->type_name->n_typmods > 0)
+    unsupported(t, "an interval of named fields or of a precision");
   else
     tr_convert(t, c->arg, to);
 }
@@ -1418,6 +1598,77 @@ static void tr_format(tr_t *t, const PgQuery__FuncCall *f) {
 }
 
 /* A call of a function that is no aggregate. */
+/* date_trunc('unit', x), and extract(field FROM x), which date_part('field',
+ * x) is too: the field as double precision, as date_part gives it. */
+static void tr_date_part(tr_t *t, const char *fn, const char *unit, const PgQuery__Node *arg) {
+  static const struct {
+    const char *field, *open, *close;
+    bool of_time; /* a time of day has it */
+  } fields[] = {
+      {"year", "(yyyy ", ")", false},
+      {"quarter", "(+ 1 (div (- (mm ", ") 1) 3))", false},
+      {"month", "(mm ", ")", false},
+      {"day", "(dd ", ")", false},
+      {"doy", "(doy ", ")", false},
+      {"isodow", "(dow ", ")", false},
+      {"dow", "(% (dow ", ") 7)", false}, /* Sunday is 0, and rayforce's 7 */
+      {"hour", "(hh ", ")", true},
+      {"minute", "(minute ", ")", true},
+  };
+  static const char *const floors[] = {"year", "quarter", "month",  "week",
+                                       "day",  "hour",    "minute", "second"};
+  int8_t type = type_of(t, arg);
+  /* a parameter, and text of no type, is taken for a timestamp */
+  if (type == 0 && (arg->node_case == PG_QUERY__NODE__NODE_PARAM_REF || is_string_const(arg)))
+    type = RAY_TIMESTAMP;
+  char low[16] = "";
+  for (size_t i = 0; i < sizeof low - 1 && unit[i] != '\0'; i++)
+    low[i] = (char)tolower((unsigned char)unit[i]);
+  bool trunc = fn[4] == '_' && fn[5] == 't';
+  if (type != RAY_DATE && type != RAY_TIMESTAMP && (trunc || type != RAY_TIME)) {
+    fail(t, RPG_UNSUPPORTED, "function %s of what is no date, time or timestamp is not supported",
+         fn);
+    return;
+  }
+  /* a date is the timestamp of its midnight */
+  const char *open = type == RAY_DATE ? "(as 'TIMESTAMP " : "", *close = type == RAY_DATE ? ")" : "";
+  if (trunc) {
+    for (size_t i = 0; i < sizeof floors / sizeof *floors; i++) {
+      if (strcmp(low, floors[i]) != 0)
+        continue;
+      EMIT(t, "(trunc '", low, " ", open);
+      tr_expr(t, arg, RAY_TIMESTAMP);
+      EMIT(t, close, ")");
+      return;
+    }
+    fail(t, RPG_UNSUPPORTED, "date_trunc to \"%s\" is not supported", unit);
+    return;
+  }
+  /* what is counted from: milliseconds of a time, and nanoseconds of a
+   * timestamp, told to the microsecond as the timestamp itself is */
+  if (strcmp(low, "second") == 0) {
+    EMIT(t, type == RAY_TIME ? "(/ (as 'F64 (% (as 'I64 " : "(/ (as 'F64 (div (% (as 'I64 ", open);
+    tr_expr(t, arg, RAY_TIMESTAMP);
+    EMIT(t, close, type == RAY_TIME ? ") 60000)) 1000.0)" : ") 60000000000) 1000)) 1e6)");
+    return;
+  }
+  if (strcmp(low, "epoch") == 0) {
+    EMIT(t, type == RAY_TIME ? "(/ (as 'F64 (as 'I64 " : "(+ (/ (as 'F64 (div (as 'I64 ", open);
+    tr_expr(t, arg, RAY_TIMESTAMP);
+    EMIT(t, close, type == RAY_TIME ? ")) 1000.0)" : ") 1000)) 1e6) 946684800)");
+    return;
+  }
+  for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+    if (strcmp(low, fields[i].field) != 0 || (type == RAY_TIME && !fields[i].of_time))
+      continue;
+    EMIT(t, "(as 'F64 ", fields[i].open);
+    tr_expr(t, arg, RAY_TIMESTAMP);
+    EMIT(t, fields[i].close, ")");
+    return;
+  }
+  fail(t, RPG_UNSUPPORTED, "%s of \"%s\" is not supported for this type", fn, unit);
+}
+
 static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
   const char *name = func_name(f);
   int8_t arg = f->n_args ? type_of(t, f->args[0]) : 0;
@@ -1486,6 +1737,23 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
     EMIT(t, "(", scalars[i].rayfall, " ");
     tr_expr(t, f->args[0], scalars[i].type == RAY_STR ? RAY_STR : 0);
     emit(t, ")");
+    return;
+  }
+  if (is_now(f, name)) {
+    emit(t, "(.time.utc)");
+    return;
+  }
+  if (strcmp(name, "to_timestamp") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
+    /* seconds from 1970, where rayforce counts nanoseconds from 2000 */
+    emit(t, "(as 'TIMESTAMP (as 'I64 (* (- ");
+    tr_expr(t, f->args[0], 0);
+    emit(t, is_int(arg) ? " 946684800) 1000000000)))" : " 946684800) 1e9)))");
+    return;
+  }
+  if ((strcmp(name, "date_trunc") == 0 || strcmp(name, "extract") == 0 ||
+       strcmp(name, "date_part") == 0) &&
+      f->n_args == 2 && is_string_const(uncast(f->args[0]))) {
+    tr_date_part(t, name, uncast(f->args[0])->a_const->sval->sval, f->args[1]);
     return;
   }
   if (strcmp(name, "round") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
@@ -1719,6 +1987,17 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
     emit(t, ")");
     return;
   }
+  if ((op[0] == '*' && op[1] == '\0' && (lt == RAY_TIMESPAN) != (rt == RAY_TIMESPAN) &&
+       is_number(lt == RAY_TIMESPAN ? rt : lt)) ||
+      (op[0] == '/' && op[1] == '\0' && lt == RAY_TIMESPAN && is_number(rt))) {
+    /* rayforce answers with a number of nanoseconds, and often a float */
+    EMIT(t, "(as 'TIMESPAN (as 'I64 (", op, " ");
+    tr_expr(t, e->lexpr, 0);
+    emit(t, " ");
+    tr_expr(t, e->rexpr, 0);
+    emit(t, ")))");
+    return;
+  }
   bool division = strcmp(op, "/") == 0, modulo = strcmp(op, "%") == 0;
   if ((division && !is_float(lt) && !is_float(rt)) || modulo) {
     /* a parameter is of the type of what it is divided by, or divides */
@@ -1775,14 +2054,23 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
                        : is_int(lt) && is_int(rt) && lt != RAY_I64 && rt != RAY_I64 ? "(as 'I64 "
                        : lt == RAY_F32 && rt == RAY_F32                             ? "(as 'F64 "
                                                                                     : NULL;
-    emit(t, "(");
+    /* what is added to a timestamp or a time, and is of no type of its
+     * own, is an interval */
+    bool plus = op[0] == '+' && op[1] == '\0';
+    int8_t lh = plus && lt == 0 && (rt == RAY_TIMESTAMP || rt == RAY_TIME) ? RAY_TIMESPAN : rt;
+    int8_t rh = plus && rt == 0 && (lt == RAY_TIMESTAMP || lt == RAY_TIME) ? RAY_TIMESPAN : lt;
+    /* a time moved by an interval goes round midnight: rayforce would
+     * count on, past the day or before it */
+    bool round = sum && ((lt == RAY_TIME && (rt ? rt : rh) == RAY_TIMESPAN) ||
+                         (rt == RAY_TIME && (lt ? lt : lh) == RAY_TIMESPAN));
+    emit(t, round ? "(as 'TIME (% (as 'I64 (" : "(");
     emit(t, map[i][1]);
     emit(t, wide ? " " : "");
     emit(t, wide ? wide : " ");
-    tr_expr(t, e->lexpr, rt);
+    tr_expr(t, e->lexpr, lh);
     emit(t, wide ? ") " : " ");
-    tr_expr(t, e->rexpr, lt);
-    emit(t, ")");
+    tr_expr(t, e->rexpr, rh);
+    emit(t, round ? ")) 86400000))" : ")");
     return;
   }
   fail(t, RPG_UNSUPPORTED, "operator %s is not supported", op);
@@ -1945,7 +2233,13 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
   }
 
   switch (n->node_case) {
-  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
+  case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION: {
+    int8_t clock;
+    if (clock_function(n, &clock) != NULL) {
+      emit(t, clock_function(n, &clock));
+      break;
+    }
+  }
     if (value_function(n) == NULL)
       unsupported(t, node_name(n));
     for (size_t i = 0; i < sizeof session / sizeof *session && value_function(n) != NULL; i++)
@@ -2193,6 +2487,20 @@ static const char *out_name(tr_t *t, const PgQuery__Node *n) {
       return "session_user";
     case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_USER:
       return "user";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_DATE:
+      return "current_date";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME:
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME_N:
+      return "current_time";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME:
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME_N:
+      return "localtime";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP:
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP_N:
+      return "current_timestamp";
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP:
+    case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP_N:
+      return "localtimestamp";
     default:
       return value_function(n) != NULL ? value_function(n) : "?column?";
     }
@@ -3509,6 +3817,7 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
   }
 
   size_t nrows = sel->n_values_lists;
+  bool clocks = false; /* a value is the time it is */
   for (size_t r = 0; r < nrows && !t->failed; r++) {
     const PgQuery__List *row = sel->values_lists[r]->list;
     if (ins->n_cols == 0 && r == 0)
@@ -3519,9 +3828,15 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
                               : "INSERT has more target columns than expressions");
     for (size_t i = 0; i < row->n_items && !t->failed; i++) {
       const PgQuery__Node *v = uncast(row->items[i]);
-      if (v->node_case != PG_QUERY__NODE__NODE_A_CONST &&
-          v->node_case != PG_QUERY__NODE__NODE_PARAM_REF)
-        unsupported(t, "INSERT of a value that is not a constant");
+      if (is_clock(v) && ins->n_returning_list > 0)
+        /* what is returned is the values written out again, and the
+         * time would be another by then */
+        unsupported(t, "RETURNING where a value is the time it is");
+      else if (is_clock(v))
+        clocks = true;
+      else if (v->node_case != PG_QUERY__NODE__NODE_A_CONST &&
+               v->node_case != PG_QUERY__NODE__NODE_PARAM_REF)
+        unsupported(t, "INSERT of a value that is neither a constant nor the time it is");
     }
   }
 
@@ -3534,7 +3849,17 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
       emit_nulls(t, col, nrows);
       continue;
     }
-    EMIT(t, " (as ", type_symbol(col->type), " [");
+    /* a vector is written of constants alone: where one of the column's
+     * values is the time it is, they are a list, made the vector */
+    bool listed = col->type == RAY_TIMESPAN; /* nor is there an interval to write in one */
+    for (size_t r = 0; clocks && r < nrows && !t->failed; r++) {
+      if (!is_clock(uncast(sel->values_lists[r]->list->items[source[c]])))
+        continue;
+      listed = true;
+      if (col->type != RAY_DATE && col->type != RAY_TIME && col->type != RAY_TIMESTAMP)
+        fail(t, "42804", "column \"%s\" is of a type that holds no date or time", col->name);
+    }
+    EMIT(t, " (as ", type_symbol(col->type), listed ? " (list " : " [");
     for (size_t r = 0; r < nrows && !t->failed; r++) {
       const PgQuery__Node *v = uncast(sel->values_lists[r]->list->items[source[c]]);
       const char *text;
@@ -3550,6 +3875,7 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
                 : col->type == RAY_DATE      ? "0Nd"
                 : col->type == RAY_TIME      ? "0Nt"
                 : col->type == RAY_TIMESTAMP ? "0Np"
+                : col->type == RAY_TIMESPAN  ? "0Nn"
                                              : "0Nl");
       else if (check_range(t, col, v), t->failed)
         ;
@@ -3574,7 +3900,7 @@ static void tr_insert(tr_t *t, const PgQuery__InsertStmt *ins, rpg_sql_t *stmt) 
       } else
         tr_expr(t, v, col->type);
     }
-    emit(t, "])");
+    emit(t, listed ? "))" : "])");
   }
   if (at == NULL) {
     fail(t, RPG_OOM, "out of memory");

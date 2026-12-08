@@ -466,7 +466,65 @@ int main(void) {
      "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"rayforce\" "
      "_c2: \"rayforce\" _c3: \"rayforce\"})",
      "current_user,session_user,user,current_role");
-  bad("SELECT current_time", "0A000", "SQLValueFunction");
+  /* The time it is, by rayforce's clock in UTC. */
+  ok("SELECT now(), current_date, localtime, current_timestamp(3)",
+     "(select {from: (table [_] (list [0])) _c0: (.time.utc) _c1: (as 'DATE (.time.utc)) "
+     "_c2: (as 'TIME (.time.utc)) _c3: (.time.utc)})",
+     "now,current_date,localtime,current_timestamp");
+  /* date_trunc: a date is the timestamp of its midnight. */
+  ok("SELECT date_trunc('month', ts), date_trunc('WEEK', day) FROM trades",
+     "(select {from: Trades _c0: (trunc 'month Ts) _c1: (trunc 'week (as 'TIMESTAMP Day))})",
+     "date_trunc,date_trunc");
+  bad("SELECT date_trunc('decade', ts) FROM trades", "0A000", "date_trunc to \"decade\"");
+  bad("SELECT date_trunc('day', qty) FROM trades", "0A000", "no date, time or timestamp");
+  /* extract, and date_part which is the same: double precision. Sunday is
+   * day 0 of the week; seconds have their fraction. */
+  ok("SELECT extract(year FROM day), date_part('dow', ts), extract(second FROM ts), "
+     "extract(epoch FROM tm), extract(quarter FROM day), extract(epoch FROM ts) FROM trades",
+     "(select {from: Trades _c0: (as 'F64 (yyyy Day)) _c1: (as 'F64 (% (dow Ts) 7)) _c2: (/ "
+     "(as 'F64 (div (% (as 'I64 Ts) 60000000000) 1000)) 1e6) _c3: (/ (as 'F64 (as 'I64 Tm)) 1000.0) "
+     "_c4: (as 'F64 (+ 1 (div (- (mm Day) 1) 3))) _c5: (+ (/ (as 'F64 (div (as 'I64 Ts) "
+     "1000)) 1e6) 946684800)})",
+     "extract,date_part,extract,extract,extract,extract");
+  bad("SELECT extract(year FROM tm) FROM trades", "0A000", "extract of \"year\"");
+  bad("SELECT extract(century FROM ts) FROM trades", "0A000", "extract of \"century\"");
+  /* An interval is so many nanoseconds. A time moved by one goes round
+   * midnight; what is added to a timestamp and has no type is one. */
+  ok("SELECT ts + interval '1 day 02:03:04.5', day - interval '1 week', tm + interval '90 min', "
+     "interval '1 h' * 2, interval '1 h' / 4, ts + '3 hours ago' FROM trades",
+     "(select {from: Trades _c0: (+ Ts (as 'TIMESPAN 93784500000000)) _c1: (- Day (as "
+     "'TIMESPAN 604800000000000)) _c2: (as 'TIME (% (as 'I64 (+ Tm (as 'TIMESPAN "
+     "5400000000000))) 86400000)) _c3: (as 'TIMESPAN (as 'I64 (* (as 'TIMESPAN 3600000000000) "
+     "2))) _c4: (as 'TIMESPAN (as 'I64 (/ (as 'TIMESPAN 3600000000000) 4))) _c5: (+ Ts (as "
+     "'TIMESPAN -10800000000000))})",
+     "?column?,?column?,?column?,?column?,?column?,?column?");
+  ok("SELECT interval '-1.5 h', interval '1:02', interval '-0:00:01.5', interval '1 d 1 us', "
+     "interval '.5'",
+     "(select {from: (table [_] (list [0])) _c0: (as 'TIMESPAN -5400000000000) _c1: (as "
+     "'TIMESPAN 3720000000000) _c2: (as 'TIMESPAN -1500000000) _c3: (as 'TIMESPAN "
+     "86400000001000) _c4: (as 'TIMESPAN 500000000)})",
+     "interval,interval,interval,interval,interval");
+  bad("SELECT interval '1 month'", "0A000", "an interval of months or years");
+  bad("SELECT interval 'soon'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '1.5e3'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '1 2'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '1.x hours'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '.'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '1:02:.5'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '9999999999 weeks'", "22007", "invalid input syntax for type interval");
+  bad("SELECT interval '1' day", "0A000", "an interval of named fields");
+  ok("SELECT to_timestamp(qty), ts::time, day::timestamp FROM trades",
+     "(select {from: Trades _c0: (as 'TIMESTAMP (as 'I64 (* (- Qty 946684800) 1000000000))) "
+     "_c1: (as 'TIME Ts) _c2: (as 'TIMESTAMP Day)})",
+     "to_timestamp,Ts,Day");
+  describes("SELECT now(), current_date, localtime, date_trunc('day', day), extract(dow FROM "
+            "day), ts - interval '1 h', day + interval '1 h', tm - interval '1 h', interval "
+            "'1 h' / 2, to_timestamp(0), date_trunc('hour', $1), ts + $2, now() - $3 FROM trades",
+            (int8_t[]){RAY_TIMESTAMP, RAY_TIMESPAN, RAY_TIMESTAMP}, 3,
+            (int8_t[]){RAY_TIMESTAMP, RAY_DATE, RAY_TIME, RAY_TIMESTAMP, RAY_F64, RAY_TIMESTAMP,
+                       RAY_TIMESTAMP, RAY_TIME, RAY_TIMESPAN, RAY_TIMESTAMP, RAY_TIMESTAMP,
+                       RAY_TIMESTAMP, RAY_TIMESPAN},
+            13);
   /* UNION ALL: the rows of both, sorted and cut as one. */
   ok("SELECT sym, qty FROM trades WHERE ok UNION ALL SELECT sym, qty FROM trades "
      "ORDER BY qty DESC, 1 LIMIT 3",
@@ -494,7 +552,18 @@ int main(void) {
   bad("INSERT INTO dup (ab) VALUES (1)", "42702", "ambiguous");
   bad("INSERT INTO trades (sym, sym) VALUES ('a', 'b')", "42701", "more than once");
   bad("INSERT INTO trades (sym) VALUES ('a')", "0A000", "\"Ok\" cannot hold a NULL");
-  bad("INSERT INTO dup VALUES (1 + 1, 2)", "0A000", "not a constant");
+  bad("INSERT INTO dup VALUES (1 + 1, 2)", "0A000", "neither a constant nor the time");
+  /* A value may be the time it is: the column is then a list made a
+   * vector, for a vector is written of constants alone. */
+  does("INSERT INTO trades (day, ts, tm, ok) VALUES (current_date, now(), '10:00', true), "
+     "(NULL, '2024-01-01', localtime, false)",
+     "(do (insert 'Trades (list (as 'SYM [\"\" \"\"]) (as 'I64 [0Nl 0Nl]) (as 'F64 [0Nl 0Nl]) "
+     "(as 'DATE (list (as 'DATE (.time.utc)) 0Nd)) (as 'TIMESTAMP (list (.time.utc) "
+     "2024.01.01D00:00:00.000000000)) (as 'TIME (list 10:00:00.000 (as 'TIME (.time.utc)))) "
+     "(as 'B8 [true false]))) 0)",
+       "INSERT 0 2");
+  bad("INSERT INTO trades (qty) VALUES (now())", "42804", "holds no date or time");
+  bad("INSERT INTO trades (ts) VALUES (now()) RETURNING ts", "0A000", "the time it is");
   bad("INSERT INTO dup SELECT * FROM dup", "0A000", "INSERT ... SELECT");
   /* RETURNING: of an INSERT the rows as written, of an UPDATE the rows read
    * back by its WHERE, of a DELETE the rows read before they go. */

@@ -43,3 +43,15 @@ SELECT upper(s), lower('ЮНИКОД Abc') FROM edge WHERE k = 8
 BEGIN
 # Nothing of the above was stored.
 SELECT count(*) FROM edge WHERE k = 20
+# An interval is hours, minutes and seconds with no days of its own, and
+# one of months or years is refused.
+SELECT interval '1 day 02:00:00', ts - timestamp '2026-07-09 00:00:00' FROM trades WHERE id = 2
+SELECT ts + interval '1 month' FROM trades WHERE id = 2
+# extract gives double precision, as date_part does, where PostgreSQL gives
+# numeric.
+SELECT extract(second FROM ts) FROM trades WHERE id = 2
+# There is no time zone: date_trunc of a date and to_timestamp give a
+# timestamp without one.
+SELECT date_trunc('month', day), to_timestamp(86400) FROM trades WHERE id = 1
+# A time is kept to the millisecond.
+SELECT ts::time FROM trades WHERE id = 1
