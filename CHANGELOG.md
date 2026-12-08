@@ -53,6 +53,24 @@ may take from the others.
 
 ### Bug fixes
 
+- **The time is one all through a statement.** Each `now()`,
+  `current_timestamp` and `current_date` read the clock for itself, and in
+  some places once a row: two `now()` in one `INSERT` differed, and
+  `WHERE n = now()` over a subquery that took `now()` found nothing.
+- **`EXISTS` of an aggregate that names the row around it is refused.**
+  `EXISTS (SELECT count(*) + 1 FROM u WHERE u.k = t.k)` is true of every
+  row, and was answered as though it had no aggregate.
+- **A subquery asked for its value with `LIMIT 2` is two rows still**, and
+  refused with `21000` where it has them; it was cut to one.
+- **A time moved by more than some 596 hours is a time**, not NULL.
+- **`date_trunc` in an expression, in a table with a column named as a
+  unit is** (`day`, `month`, `hour`), is answered; rayforce took the unit
+  for the column.
+- **A string or a parameter taken from a timestamp or a date** is
+  described as what it gives, an interval or a number of days; a client
+  that reads in binary was refused the row.
+- **`timestamp(0)` and its kin are refused** where they would round; they
+  were taken and did not.
 - **A long statement can no longer stop the service.** A chain such as
   `f(1, 1) + f(1, 1) + ...` of twenty thousand terms, as many `UNION ALL`s,
   or `(SELECT 1, (SELECT 1, ...` nested fifteen hundred deep overflowed the

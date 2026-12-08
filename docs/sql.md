@@ -630,7 +630,9 @@ arguments is not supported.
 `transaction_timestamp()`, `statement_timestamp()` and `clock_timestamp()`
 are the time it is, a `timestamp`; `current_date` is its date, and
 `current_time` and `localtime` its time of day. The clock is rayforce's,
-in UTC: there is no time zone, and `SET TIME ZONE` changes nothing.
+in UTC: there is no time zone, and `SET TIME ZONE` changes nothing. It is
+read once for a statement: every `now()` in it, in each of its rows and
+subqueries, is the same instant, `clock_timestamp()` too.
 
 **Intervals.** `interval '1 day 02:03:04.5'`, `'90 minutes'::interval`,
 `interval '3 hours ago'`: weeks, days, hours, minutes, seconds,
@@ -658,9 +660,16 @@ WHERE ts > now() - interval '30 days'
 ```
 
 ```
-(select {from: Trades _c0: Sym _c1: (trunc 'month Ts) _c2: (as 'F64 (% (dow Day)
-7)) where: (> Ts (- (.time.utc) (as 'TIMESPAN 2592000000000000)))})
+((fn [_clk]
+   ((fn [_q0] (select {from: Trades _c0: Sym _c1: (trunc _q0 Ts)
+                       _c2: (as 'F64 (% (dow Day) 7))
+                       where: (> Ts (- _clk (as 'TIMESPAN 2592000000000000)))}))
+    'month))
+ (.time.utc))
 ```
+
+The clock is read once, outside, and so is the unit named: inside a
+`select` rayforce would take `'month` for a column of that name.
 
 | Statement | Answer |
 | --- | --- |
@@ -1056,8 +1065,9 @@ construct and ends in "is not supported".
 - `LIKE` and `~` with a pattern that is neither a constant nor a
   parameter; a regular expression with brackets, classes or repetition.
 - A cast to a type or a conversion not listed under [Casts](#casts).
-- An interval of months or years, `INTERVAL '1' DAY` and `interval(3)`; a
-  bit-string constant, `NaN` and `Infinity`.
+- An interval of months or years, `INTERVAL '1' DAY` and `interval(3)`;
+  `timestamp(p)` of fewer than six digits and `time(p)` of fewer than
+  three, which would round; a bit-string constant, `NaN` and `Infinity`.
 - `date_trunc` to, and `extract` of, a unit not listed under
   [Dates and times](#dates-and-times); `age`, `to_char`, `date_bin`,
   `make_date` and `AT TIME ZONE`.
