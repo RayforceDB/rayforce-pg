@@ -874,7 +874,9 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
   }
   if (is_int(type) || is_float(type)) {
     char *end;
+    errno = 0;
     double v = strtod(s, &end);
+    bool beyond = errno == ERANGE; /* too great, or too near to nothing */
     bool whole = s[strspn(s, "+-0123456789")] == '\0';
     /* strtod reads more than a decimal number: names and hexadecimal. */
     if (*s != '\0' && *end == '\0' && is_float(type) && (v != v || v - v != 0)) {
@@ -885,6 +887,19 @@ static void tr_literal(tr_t *t, const char *s, int8_t type) {
         s[strspn(s, "+-0123456789.eE")] != '\0') {
       fail(t, RPG_BAD_TEXT, "invalid input syntax for type %s: \"%s\"",
            is_int(type) ? "integer" : "double precision", s);
+      return;
+    }
+    errno = 0;
+    long long i = whole ? strtoll(s, NULL, 10) : 0;
+    const char *name = whole && is_int(type) &&
+                               (errno == ERANGE || (type == RAY_I32 && i != (int32_t)i) ||
+                                (type == RAY_I16 && i != (int16_t)i))
+                           ? (type == RAY_I16 ? "smallint" : type == RAY_I32 ? "integer" : "bigint")
+                       : is_float(type) && beyond ? "double precision"
+                       : type == RAY_F32 && fabs(v) >= 0x1.ffffffp+127 ? "real"
+                                                                        : NULL;
+    if (name != NULL) {
+      fail(t, "22003", "value \"%s\" is out of range for type %s", s, name);
       return;
     }
     if (whole) {
@@ -1164,13 +1179,46 @@ static void tr_special(tr_t *t, const PgQuery__AExpr *e) {
   free(x);
 }
 
+/* A value `x`, written already, as a narrower type: what does not fit is
+ * refused, as PostgreSQL refuses it, where rayforce's `as` would wrap it
+ * round or stop at the greatest. A NULL fits; rayforce's min is NULL only
+ * of nothing but NULLs, and NULL is less than any bound. */
+static void emit_narrowed(tr_t *t, const char *x, int8_t from, int8_t to) {
+  if (to == RAY_F32) {
+    /* an infinity stays one */
+    EMIT(t, "((fn [_x] (if ((fn [_y] (and (> _y 3.4028235677973366e38) (<= _y "
+            "1.7976931348623157e308))) (max (abs _x))) (raise \"[22003] value out of range: "
+            "overflow\") (as 'F32 _x))) ", x, ")");
+    return;
+  }
+  const char *hi = to == RAY_I16 ? "32767" : to == RAY_I32 ? "2147483647"
+                   /* the greatest double below 2^63 */
+                   : "9223372036854774784.0";
+  const char *lo = to == RAY_I16 ? "-32768" : to == RAY_I32 ? "-2147483648"
+                                                             : "-9223372036854775808.0";
+  const char *name = to == RAY_I16 ? "smallint" : to == RAY_I32 ? "integer" : "bigint";
+  (void)from;
+  EMIT(t, "((fn [_x] (if (or (> (max _x) ", hi, ") (and (not (nil? (min _x))) (< (min _x) ", lo,
+       "))) (raise \"[22003] ", name, " out of range\") (as ", type_symbol(to), " _x))) ", x,
+       ")");
+}
+
 /* The expression as a value of type `to`: what CAST does, and what storing
  * into a column does. A string literal is read in that type's input syntax. */
 static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
   int8_t from = type_of(t, n);
   const char *sym = type_symbol(to);
   if (is_string_const(n)) {
-    tr_literal(t, n->a_const->sval->sval, to);
+    /* a number is written as rayforce reads it, a bigint or a double: one
+     * of another type is made that */
+    const char *text = n->a_const->sval->sval;
+    bool typed = (is_int(to) && to != RAY_I64) ||
+                 (is_float(to) && (to != RAY_F64 || text[strspn(text, "+-0123456789")] == '\0'));
+    if (typed)
+      EMIT(t, "(as ", sym, " ");
+    tr_literal(t, text, to);
+    if (typed)
+      emit(t, ")");
     return;
   }
   if (n->node_case == PG_QUERY__NODE__NODE_PARAM_REF) {
@@ -1197,18 +1245,33 @@ static void tr_convert(tr_t *t, const PgQuery__Node *n, int8_t to) {
                (is_float(from) && is_float(to)) ||
                ((is_int(from) || from == RAY_BOOL) && to == RAY_STR) ||
                (from == RAY_TIMESTAMP && to == RAY_DATE);
-  if (plain) {
+  bool narrower = (is_int(from) && is_int(to) && to < from) ||
+                  (from == RAY_F64 && to == RAY_F32);
+  if (plain && narrower) {
+    char *x = capture(t, n, 0);
+    if (x != NULL)
+      emit_narrowed(t, x, from, to);
+    free(x);
+  } else if (plain) {
     EMIT(t, "(as ", sym, " ");
     tr_expr(t, n, 0);
     emit(t, ")");
   } else if (is_float(from) && is_int(to)) {
     /* PostgreSQL rounds a fraction of one half to the even neighbour. */
     char *x = capture(t, n, 0);
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
     const char *v = let(t, x, "_x");
     if (x != NULL)
-      EMIT(t, "(as ", sym, " (if (== (- ", v, " (floor ", v,
-           ")) 0.5) (* 2 (round (/ ", v, " 2))) (round ", v, ")))");
+      EMIT(t, "(if (== (- ", v, " (floor ", v, ")) 0.5) (* 2 (round (/ ", v,
+           " 2))) (round ", v, "))");
     let_end(t, x, v);
+    rpg_put_bytes(&t->out, "", 1);
+    rpg_buf_t rounded = swap_out(t, saved);
+    if (rounded.oom)
+      fail(t, RPG_OOM, "out of memory");
+    else if (!t->failed)
+      emit_narrowed(t, (char *)rounded.data, from, to);
+    rpg_buf_free(&rounded);
   } else {
     unsupported(t, "this conversion");
   }

@@ -276,8 +276,9 @@ int main(void) {
      "qty::float8, '2026-07-10'::date, sym || '!' FROM trades",
      "(select {from: Trades _c0: (if (> Qty 10) \"big\" \"small\") _c1: (if "
      "(== Ok true) Qty 0Nl) _c2: (if (nil? Qty) 0 Qty) _c3: (if (== Qty 10) 0Nl "
-     "Qty) _c4: (as 'I32 (if (== (- Px (floor Px)) 0.5) (* 2 (round (/ Px 2))) "
-     "(round Px))) _c5: (as 'F64 Qty) _c6: 2026.07.10 _c7: (concat Sym "
+     "Qty) _c4: ((fn [_x] (if (or (> (max _x) 2147483647) (and (not (nil? (min _x))) (< (min _x) "
+     "-2147483648))) (raise \"[22003] integer out of range\") (as 'I32 _x))) (if (== (- Px (floor Px)) 0.5) (* 2 "
+     "(round (/ Px 2))) (round Px))) _c5: (as 'F64 Qty) _c6: 2026.07.10 _c7: (concat Sym "
      "\"!\")})",
      "case,case,coalesce,nullif,Px,Qty,date,?column?");
   ok("SELECT qty, qty FROM trades ORDER BY qty",
@@ -506,7 +507,9 @@ int main(void) {
           "(table [Ab AB] (list (as 'I64 [1]) (as 'I64 [2]))))",
           "Ab,AB", "INSERT 0");
   returns("UPDATE narrow SET i = i + 1 WHERE h < 3 RETURNING h, i",
-          "(do (update {i: (as 'I32 (+ i 1)) from: 'narrow where: (< h 3)}) "
+          "(do (update {i: ((fn [_x] (if (or (> (max _x) 2147483647) (and (not (nil? (min _x))) (< (min _x) "
+          "-2147483648))) (raise \"[22003] integer out of range\") (as 'I32 _x))) (+ i 1)) from: "
+          "'narrow where: (< h 3)}) "
           "(select {from: narrow _c0: h _c1: i where: (< h 3)}))",
           "h,i", "UPDATE");
   returns("DELETE FROM narrow WHERE h = 2 RETURNING i",
@@ -560,8 +563,9 @@ int main(void) {
      "?column?");
   ok("SELECT round(px * 2), (px * 2)::int FROM trades",
      "(select {from: Trades _c0: ((fn [_x] (if (== (- _x (floor _x)) 0.5) (* 2 (round (/ _x "
-     "2))) (round _x))) (* Px 2)) _c1: ((fn [_x] (as 'I32 (if (== (- _x (floor _x)) 0.5) (* 2 "
-     "(round (/ _x 2))) (round _x)))) (* Px 2))})",
+     "2))) (round _x))) (* Px 2)) _c1: ((fn [_x] (if (or (> (max _x) 2147483647) (and (not (nil? (min _x))) (< (min _x) "
+     "-2147483648))) (raise \"[22003] integer out of range\") (as 'I32 _x))) ((fn [_x] (if (== (- _x (floor _x)) 0.5) "
+     "(* 2 (round (/ _x 2))) (round _x))) (* Px 2)))})",
      "round,int4");
   ok("SELECT coalesce(qty + 1, qty + 2, 3), nullif(qty + 1, 2) FROM trades",
      "(select {from: Trades _c0: ((fn [_x] (if (nil? _x) ((fn [_x] (if (nil? _x) 3 _x)) (+ "
