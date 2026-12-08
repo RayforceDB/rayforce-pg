@@ -587,6 +587,20 @@ static const char *value_function(const PgQuery__Node *n) {
 
 /* The rayforce type an expression evaluates to; 0 when it is not known, and
  * for a string literal, whose type PostgreSQL takes from where it stands. */
+static bool is_number(int8_t type) { return is_int(type) || is_float(type); }
+
+/* The type the branches of a CASE or the arguments of a COALESCE come to,
+ * one more of them counted in: their own where they agree; of numbers
+ * that differ double precision if one is a float, and bigint if none is.
+ * What is neither is left to the first, and to rayforce to refuse. */
+static int8_t common_type(int8_t so_far, int8_t next) {
+  if (so_far == 0 || next == 0 || so_far == next)
+    return so_far ? so_far : next;
+  if (is_number(so_far) && is_number(next))
+    return is_float(so_far) || is_float(next) ? RAY_F64 : RAY_I64;
+  return so_far;
+}
+
 static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
   switch (n->node_case) {
   case PG_QUERY__NODE__NODE_PARAM_REF: {
@@ -633,11 +647,22 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
                  ? RAY_LIST
                  : RAY_STR;
     int8_t r = type_of(t, e->rexpr);
-    int8_t l = e->lexpr ? type_of(t, e->lexpr) : r;
+    if (e->lexpr == NULL)
+      return r; /* -x is of the type of x */
+    int8_t l = type_of(t, e->lexpr);
+    if (strcmp(op, "-") == 0 && l == r && l == RAY_DATE)
+      return RAY_I32; /* the days between */
+    if (strcmp(op, "-") == 0 && l == r && (l == RAY_TIMESTAMP || l == RAY_TIME))
+      return RAY_TIMESPAN;
+    if (strcmp(op, "+") == 0 &&
+        ((l == RAY_DATE && r == RAY_TIME) || (l == RAY_TIME && r == RAY_DATE)))
+      return RAY_TIMESTAMP;
     if (is_float(l) || is_float(r))
       return RAY_F64;
     if (is_int(l) && is_int(r))
       return RAY_I64;
+    if (is_int(l) && r != 0)
+      return r; /* 1 + a date */
     return l ? l : r;
   }
   case PG_QUERY__NODE__NODE_BOOL_EXPR:
@@ -656,25 +681,23 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     return n->sub_link->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK
                ? RAY_STR
                : RAY_BOOL;
-  case PG_QUERY__NODE__NODE_COALESCE_EXPR:
-    for (size_t i = 0; i < n->coalesce_expr->n_args; i++) {
-      int8_t ty = type_of(t, n->coalesce_expr->args[i]);
-      if (ty != 0)
-        return ty;
-    }
-    return 0;
+  case PG_QUERY__NODE__NODE_COALESCE_EXPR: {
+    int8_t ty = 0;
+    for (size_t i = 0; i < n->coalesce_expr->n_args; i++)
+      ty = common_type(ty, type_of(t, n->coalesce_expr->args[i]));
+    return ty;
+  }
   case PG_QUERY__NODE__NODE_CASE_EXPR: {
     const PgQuery__CaseExpr *c = n->case_expr;
     bool text = false;
+    int8_t ty = 0;
     for (size_t i = 0; i <= c->n_args; i++) {
       const PgQuery__Node *r = i < c->n_args ? c->args[i]->case_when->result
                                              : c->defresult;
-      int8_t ty = r ? type_of(t, r) : 0;
-      if (ty != 0)
-        return ty;
+      ty = common_type(ty, r ? type_of(t, r) : 0);
       text = text || (r != NULL && is_string_const(r));
     }
-    return text ? RAY_STR : 0;
+    return ty ? ty : text ? RAY_STR : 0;
   }
   case PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION:
     return value_function(n) != NULL ? RAY_STR : 0;
@@ -975,6 +998,21 @@ static char *capture(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     return NULL;
   }
   return (char *)text.data;
+}
+
+/* A branch of a CASE or an argument of a COALESCE, as the type they come
+ * to together: a number of another type is made that. */
+static void tr_branch(tr_t *t, const PgQuery__Node *n, int8_t ty) {
+  int8_t own = type_of(t, n);
+  bool other = own != 0 && own != ty && is_number(own) && is_number(ty);
+  if (other) {
+    emit(t, "(as ");
+    emit(t, type_symbol(ty));
+    emit(t, " ");
+  }
+  tr_expr(t, n, ty);
+  if (other)
+    emit(t, ")");
 }
 
 /* Some translations write an operand more than once. One that is more
@@ -1725,11 +1763,19 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
   for (size_t i = 0; i < sizeof map / sizeof *map; i++) {
     if (strcmp(op, map[i][0]) != 0)
       continue;
+    /* rayforce adds two integers or two reals in their own width, and
+     * lets the sum wrap round: the first is widened, and so the sum. */
+    bool sum = strchr("+-*", op[0]) != NULL && op[1] == '\0';
+    const char *wide = !sum                                                     ? NULL
+                       : is_int(lt) && is_int(rt) && lt != RAY_I64 && rt != RAY_I64 ? "(as 'I64 "
+                       : lt == RAY_F32 && rt == RAY_F32                             ? "(as 'F64 "
+                                                                                    : NULL;
     emit(t, "(");
     emit(t, map[i][1]);
-    emit(t, " ");
+    emit(t, wide ? " " : "");
+    emit(t, wide ? wide : " ");
     tr_expr(t, e->lexpr, rt);
-    emit(t, " ");
+    emit(t, wide ? ") " : " ");
     tr_expr(t, e->rexpr, lt);
     emit(t, ")");
     return;
@@ -1930,11 +1976,19 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
       break;
     }
     for (size_t i = 0; i + 1 < c->n_args && !t->failed; i++, open++) {
-      xs[i] = capture(t, c->args[i], ty);
+      rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+      tr_branch(t, c->args[i], ty);
+      rpg_put_bytes(&t->out, "", 1);
+      rpg_buf_t text = swap_out(t, saved);
+      if (text.oom && !t->failed)
+        fail(t, RPG_OOM, "out of memory");
+      if (t->failed)
+        rpg_buf_free(&text);
+      xs[i] = t->failed ? NULL : (char *)text.data;
       if (xs[i] != NULL)
         EMIT(t, "(if (nil? ", let(t, xs[i], "_x"), ") ");
     }
-    tr_expr(t, c->args[c->n_args - 1], ty);
+    tr_branch(t, c->args[c->n_args - 1], ty);
     for (size_t i = open; i-- > 0;) {
       const char *v = xs[i] != NULL && xs[i][0] == '(' ? "_x" : xs[i];
       if (xs[i] != NULL)
@@ -1957,11 +2011,11 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
         EMIT(t, "(== ", v, " ");
       tr_expr(t, w->expr, x ? arg : RAY_BOOL);
       emit(t, x ? ") " : " ");
-      tr_expr(t, w->result, ty);
+      tr_branch(t, w->result, ty);
       emit(t, " ");
     }
     if (c->defresult != NULL)
-      tr_expr(t, c->defresult, ty);
+      tr_branch(t, c->defresult, ty);
     else
       tr_null(t, ty);
     for (size_t i = 0; i < c->n_args; i++)
