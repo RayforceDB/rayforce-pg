@@ -54,32 +54,49 @@ $(PGQ_LIB):
 	git clone -q --depth 1 --branch $(PG_QUERY_REF) $(PG_QUERY_GITHUB) $(PG_QUERY)
 	$(MAKE) -C $(PG_QUERY) build
 
+# What build/ was built with. A target of build/ depends on one of these
+# files, and the file changes when the compiler or a flag does, so that
+# `make CFLAGS=...` builds again what an earlier `make` left there.
+# It waits a second first: a make that tells times to the second would
+# not see the file as newer than what was built in the second before.
+STAMP      = build/.built-with
+FUZZ_STAMP = build/.fuzzed-with
+
+$(STAMP):      WITH = $(CC) $(FLAGS) $(SSL_CFLAGS) $(LIBS) $(SSL_LIBS)
+$(FUZZ_STAMP): WITH = $(FUZZ_CC) $(FUZZ_FLAGS) $(FLAGS) $(LIBS)
+
+$(STAMP) $(FUZZ_STAMP): FORCE
+	@mkdir -p build
+	@echo '$(WITH)' | cmp -s - $@ || { sleep 1; echo '$(WITH)' > $@; }
+
+FORCE:
+
 LIB_SRCS = lib/rpg_wire.c lib/rpg_types.c lib/rpg_sql.c lib/rpg_catalog.c
 LIB_HDRS = lib/rpg_wire.h lib/rpg_types.h lib/rpg_sql.h lib/rpg_catalog.h
 
 rayforce-pg: build/rayforce-pg
 
-build/rayforce-pg: server/main.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
+build/rayforce-pg: server/main.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB) $(STAMP)
 	@mkdir -p build
 	$(CC) $(FLAGS) $(SSL_CFLAGS) -o $@ server/main.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS) $(SSL_LIBS)
 
-build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB)
+build/smoke: test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(STAMP)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/smoke.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
-build/wire_test: test/wire_test.c lib/rpg_wire.c lib/rpg_wire.h
+build/wire_test: test/wire_test.c lib/rpg_wire.c lib/rpg_wire.h $(STAMP)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/wire_test.c lib/rpg_wire.c
 
-build/types_test: test/types_test.c lib/rpg_types.c lib/rpg_types.h lib/rpg_wire.c lib/rpg_wire.h $(CORE_LIB)
+build/types_test: test/types_test.c lib/rpg_types.c lib/rpg_types.h lib/rpg_wire.c lib/rpg_wire.h $(CORE_LIB) $(STAMP)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/types_test.c lib/rpg_types.c lib/rpg_wire.c $(CORE_LIB) $(LIBS)
 
-build/sql_test: test/sql_test.c lib/rpg_sql.c lib/rpg_sql.h lib/rpg_wire.c lib/rpg_wire.h $(CORE_LIB) $(PGQ_LIB)
+build/sql_test: test/sql_test.c lib/rpg_sql.c lib/rpg_sql.h lib/rpg_wire.c lib/rpg_wire.h $(CORE_LIB) $(PGQ_LIB) $(STAMP)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/sql_test.c lib/rpg_sql.c lib/rpg_wire.c $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
-build/catalog_test: test/catalog_test.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
+build/catalog_test: test/catalog_test.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB) $(STAMP)
 	@mkdir -p build
 	$(CC) $(FLAGS) -o $@ test/catalog_test.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
@@ -115,11 +132,11 @@ FUZZ_CC      ?= clang
 FUZZ_SECONDS ?= 60
 FUZZ_FLAGS    = -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined
 
-build/wire_fuzz: test/fuzz/wire_fuzz.c lib/rpg_wire.c lib/rpg_types.c $(LIB_HDRS) $(CORE_LIB)
+build/wire_fuzz: test/fuzz/wire_fuzz.c lib/rpg_wire.c lib/rpg_types.c $(LIB_HDRS) $(CORE_LIB) $(FUZZ_STAMP)
 	@mkdir -p build
 	$(FUZZ_CC) $(FUZZ_FLAGS) $(filter-out $(CFLAGS),$(FLAGS)) -o $@ test/fuzz/wire_fuzz.c lib/rpg_wire.c lib/rpg_types.c $(CORE_LIB) $(LIBS)
 
-build/sql_fuzz: test/fuzz/sql_fuzz.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB)
+build/sql_fuzz: test/fuzz/sql_fuzz.c $(LIB_SRCS) $(LIB_HDRS) $(CORE_LIB) $(PGQ_LIB) $(FUZZ_STAMP)
 	@mkdir -p build
 	$(FUZZ_CC) $(FUZZ_FLAGS) $(filter-out $(CFLAGS),$(FLAGS)) -o $@ test/fuzz/sql_fuzz.c $(LIB_SRCS) $(CORE_LIB) $(PGQ_LIB) $(LIBS)
 
@@ -142,4 +159,4 @@ clean:
 distclean: clean
 	rm -rf deps
 
-.PHONY: deps rayforce-pg test e2e diff drivers fuzz coverage clean distclean
+.PHONY: deps rayforce-pg test e2e diff drivers fuzz coverage clean distclean FORCE

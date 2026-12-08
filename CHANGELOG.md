@@ -4,6 +4,12 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+### Bug fixes
+
+- **`make` builds again when the compiler or its flags change.** `make test
+  CFLAGS=-fsanitize=address` after a plain `make test` ran the binaries that
+  were there, built without it.
+
 ## **`0.1.2`**
 
 What writing the documentation found.
