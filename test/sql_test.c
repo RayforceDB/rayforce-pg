@@ -634,6 +634,14 @@ int main(void) {
       "t.sym)",
       "42P01", "as equal to one of its own, in its WHERE");
   bad("SELECT ts::timestamp(0) FROM trades", "0A000", "rounded to fewer digits");
+  /* LIMIT 2 of a subquery asked for its value leaves the check of one row. */
+  ok("SELECT sym, (SELECT u.px FROM trades u WHERE u.qty = t.qty LIMIT 2) FROM trades t",
+     "((fn [_q0] (select {from: (left-join [_e5_0] (update {from: Trades _e5_0: Qty}) (select "
+     "{from: _q0 _e5_0: _c0 _d5_v: _c1})) _c0: Sym _c1: _d5_v})) ((fn [_r] (if (> (max (at _r "
+     "'_c2)) 1) (raise \"[21000] more than one row returned by a subquery used as an "
+     "expression\") _r)) (select {from: (select {from: Trades by: {_g0: Qty} _a0: (min Px) _a1: "
+     "(count Sym) where: (not (nil? Qty))}) _c0: _g0 _c1: _a0 _c2: _a1})))",
+     "Sym,px");
   describes("SELECT ts - $1, day - $2, ts - '2026-01-01', ts::timestamp(6), tm::time(3) FROM "
             "trades",
             (int8_t[]){RAY_TIMESTAMP, RAY_DATE}, 2,

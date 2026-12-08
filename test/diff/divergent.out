@@ -114,7 +114,5 @@ ERROR:  missing FROM-clause entry for table "t"; a subquery may name a column of
 ERROR:  more than one row returned by a subquery used as an expression
 -- SELECT id FROM trades t WHERE EXISTS (SELECT count(*) + 1 FROM syms s WHERE s.sym = t.sym) ORDER BY id
 ERROR:  missing FROM-clause entry for table "t"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE
--- SELECT t.id, (SELECT u.id FROM trades u WHERE u.sym = t.sym LIMIT 2) FROM trades t ORDER BY t.id
-ERROR:  more than one row returned by a subquery used as an expression
 -- SELECT ts::timestamp(0) FROM trades WHERE id = 5
 ERROR:  a time or timestamp rounded to fewer digits than it is kept to is not supported

@@ -69,7 +69,5 @@ SELECT id, (SELECT u.id FROM trades u WHERE u.sym = t.sym) FROM trades t WHERE s
 # EXISTS of an aggregate, true whatever it counts, is refused where it
 # names the row around it.
 SELECT id FROM trades t WHERE EXISTS (SELECT count(*) + 1 FROM syms s WHERE s.sym = t.sym) ORDER BY id
-# A subquery asked for its value with LIMIT 2 has two rows still.
-SELECT t.id, (SELECT u.id FROM trades u WHERE u.sym = t.sym LIMIT 2) FROM trades t ORDER BY t.id
 # A timestamp is not rounded to fewer digits.
 SELECT ts::timestamp(0) FROM trades WHERE id = 5
