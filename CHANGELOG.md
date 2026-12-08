@@ -10,6 +10,19 @@ may take from the others.
 
 ### New features
 
+- **Dates and times.** `now()`, `current_date`, `current_timestamp`,
+  `current_time`, `localtime` and `localtimestamp`, by rayforce's clock in
+  UTC; interval constants (`interval '1 day 02:03:04.5'`, `'90 min'`), and
+  an interval added to and taken from a timestamp, a date and a time,
+  multiplied, divided and compared; `date_trunc`; `extract` and
+  `date_part` of `year`, `quarter`, `month`, `day`, `doy`, `dow`,
+  `isodow`, `hour`, `minute`, `second` and `epoch`; `to_timestamp`; casts
+  of a date to a timestamp and of a timestamp to a time. So
+  `WHERE ts > now() - interval '1 hour'` and
+  `GROUP BY date_trunc('day', ts)` are answered. An interval of months or
+  years is refused.
+- **`INSERT` takes the time it is**: `VALUES (now(), current_date)`. An
+  `interval` column is written, where it took NULL alone.
 - **`-s SECONDS`: a time a statement may take.** When it is up rayforce is
   told to stop the statement, the client is told `57014` and disconnected,
   and the other clients are served again. Without it a statement, or a
@@ -35,6 +48,9 @@ may take from the others.
 - **A client holds 4096 prepared statements at most** (`53400`); there was
   no end to them.
 - **A client that is gone is found out**: its socket is kept alive by TCP.
+- **A result of no rows is described with the types the statement has**
+  where rayforce, with no rows to tell them by, gives none: such a query
+  was answered `0A000` column has a type with no PostgreSQL type.
 - **A cast to a narrower type refuses what does not fit** (`22003`), as
   PostgreSQL does: `70000::smallint` was `4464`, `1e10::int` was
   `2147483647`, and `UPDATE t SET h = a * 1000` stored what was left of

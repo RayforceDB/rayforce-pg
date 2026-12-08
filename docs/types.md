@@ -117,7 +117,8 @@ rayforce keeps a `TIMESTAMP` and a `TIMESPAN` to the nanosecond.
 PostgreSQL has microseconds, so the last three digits are cut off when a
 value is sent: `2026.07.10D09:30:00.123456789` is read as
 `2026-07-10 09:30:00.123456`. An interval has hours, minutes and seconds
-alone; days and months are never used.
+alone; days and months are never used, so `interval '1 day'` is told as
+`24:00:00`.
 
 ## Binary format
 

@@ -326,6 +326,41 @@ SELECT '2024-02-31'::date;
 
 [Types](types.md#ranges) has the range of each type.
 
+## There is no time zone, and an interval is a length of time
+
+`now()` and its kin are rayforce's clock in UTC, a `timestamp` where
+PostgreSQL has a `timestamp with time zone` in the session's zone;
+`date_trunc` of a `date` and `to_timestamp` give a `timestamp` likewise.
+
+```sql
+SELECT to_timestamp(86400);
+-- PostgreSQL:   1970-01-02 00:00:00+00
+-- rayforce-pg:  1970-01-02 00:00:00
+```
+
+An interval is so many nanoseconds. It keeps no days apart from its
+hours, and none of months or years can be written, for a month is of no
+one length:
+
+```sql
+SELECT interval '1 day 02:00:00';
+-- PostgreSQL:   1 day 02:00:00
+-- rayforce-pg:  26:00:00
+
+SELECT ts + interval '1 month' FROM trades;
+-- rayforce-pg:  ERROR 0A000: an interval of months or years is not supported
+```
+
+`extract` gives `double precision`, as `date_part` does, where PostgreSQL
+gives `numeric`: the number is the same, and written without the zeros
+that end it.
+
+```sql
+SELECT extract(second FROM timestamp '2026-07-11 00:00:00');
+-- PostgreSQL:   0.000000
+-- rayforce-pg:  0
+```
+
 ## NaN and Infinity are refused
 
 ```sql

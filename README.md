@@ -131,6 +131,10 @@ Each of these is run by a test.
   `'^(a|b)$'`.
 - `upper`, `lower`, `trim`, `substr`, `replace`, `octet_length`, `abs`,
   `floor`, `ceil`, `round`, `sqrt`; `format()` of text, with `%s` and `%%`.
+- `now()`, `current_date`, `current_timestamp`; `interval '1 day'` added
+  to and taken from a timestamp, a date and a time; `date_trunc`,
+  `extract`, `date_part`, `to_timestamp`. The clock is UTC, and an
+  interval of months or years is refused.
 - `CREATE TABLE` of columns and their types, with `IF NOT EXISTS`; `DROP
   TABLE`, with `IF EXISTS`; `INSERT ... VALUES` of constants and
   parameters; `UPDATE`; `DELETE`.
@@ -190,7 +194,7 @@ Types:
 | `DATE` | `date` |
 | `TIME` | `time` |
 | `TIMESTAMP` | `timestamp` |
-| `TIMESPAN` | `interval`, to read only: an interval constant is refused |
+| `TIMESPAN` | `interval`, of weeks down to microseconds: one of months or years is refused |
 | `GUID` | `uuid` |
 
 A column of any other type is shown in the catalog as `unknown`; to select
@@ -223,8 +227,8 @@ accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
   aggregate of a grouped one; any other expression is refused. So are
   `NULLS FIRST` and `NULLS LAST` where they change the order.
 - No `INSERT ... SELECT`, `ON CONFLICT`, `UPDATE ... FROM` or
-  `DELETE ... USING`. `INSERT` takes constants, not expressions, and
-  returns columns, not expressions; an `UPDATE` with `RETURNING` may not
+  `DELETE ... USING`. `INSERT` takes constants and the time it is, not
+  other expressions, and returns columns, not expressions; an `UPDATE` with `RETURNING` may not
   set a column its `WHERE` names.
 - `CREATE TABLE` takes no constraint, default, or temporary table, and
   names of ASCII letters, digits and `_` alone, in `public`, and not a

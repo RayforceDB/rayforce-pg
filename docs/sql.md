@@ -458,7 +458,8 @@ The types a cast may name are `smallint`, `integer`, `bigint`, `real`,
 | an integer | any integer type, `real`, `double precision`, `text` |
 | `real`, `double precision` | each other; an integer type, rounding half to even |
 | `boolean` | `text` |
-| `timestamp` | `date` |
+| `timestamp` | `date`, `time` |
+| `date` | `timestamp` |
 | text | text |
 | a constant in quotes | the type named, read in its input syntax |
 
@@ -522,8 +523,53 @@ The functions that tell of the session, `version()`, `current_user`,
 [Catalog](catalog.md#session-functions).
 
 Any other function is refused: `0A000` function length with these
-arguments is not supported. So are `now()`, `current_date` and
-`current_time`.
+arguments is not supported.
+
+## Dates and times
+
+**The clock.** `now()`, `current_timestamp`, `localtimestamp`,
+`transaction_timestamp()`, `statement_timestamp()` and `clock_timestamp()`
+are the time it is, a `timestamp`; `current_date` is its date, and
+`current_time` and `localtime` its time of day. The clock is rayforce's,
+in UTC: there is no time zone, and `SET TIME ZONE` changes nothing.
+
+**Intervals.** `interval '1 day 02:03:04.5'`, `'90 minutes'::interval`,
+`interval '3 hours ago'`: weeks, days, hours, minutes, seconds,
+milliseconds and microseconds, by their names and short names, and
+`HH:MM:SS`; a number alone is seconds. An interval is a length of time,
+kept as rayforce's `TIMESPAN`, so one of months or years, which are of no
+one length, is refused. It is added to and taken from a `timestamp`, a
+`date` (the answer is a `timestamp`) and a `time` (which goes round
+midnight), and from another interval; multiplied and divided by a number;
+and compared. Text of no type added to a timestamp or a time is read as
+one: `ts + '1 day'`.
+
+**Parts.** `date_trunc('unit', x)` of a `timestamp` or a `date` is a
+`timestamp`, the unit one of `year`, `quarter`, `month`, `week` (which
+begins on Monday), `day`, `hour`, `minute`, `second`.
+`extract(field FROM x)` and `date_part('field', x)` are the same thing and
+give `double precision`: `year`, `quarter`, `month`, `day`, `doy`, `dow`
+(Sunday 0), `isodow` (Monday 1), `hour`, `minute`, `second` with its
+fraction, and `epoch`, the seconds from 1970; of a `time`, the last four.
+`to_timestamp(seconds)` is `epoch` the other way.
+
+```sql
+SELECT sym, date_trunc('month', ts), extract(dow FROM day) FROM trades
+WHERE ts > now() - interval '30 days'
+```
+
+```
+(select {from: Trades _c0: Sym _c1: (trunc 'month Ts) _c2: (as 'F64 (% (dow Day)
+7)) where: (> Ts (- (.time.utc) (as 'TIMESPAN 2592000000000000)))})
+```
+
+| Statement | Answer |
+| --- | --- |
+| `SELECT interval '1 month'` | `0A000` an interval of months or years is not supported |
+| `SELECT interval '1' day` | `0A000` an interval of named fields or of a precision is not supported |
+| `SELECT interval 'soon'` | `22007` invalid input syntax for type interval: "soon" |
+| `SELECT date_trunc('decade', ts) FROM trades` | `0A000` date_trunc to "decade" is not supported |
+| `SELECT extract(year FROM localtime)` | `0A000` extract of "year" is not supported for this type |
 
 ## INSERT
 
@@ -560,7 +606,9 @@ range, where rayforce by itself would cut it to fit:
 | `INSERT INTO dup VALUES (1, 2, 3)` | `42601` INSERT has more expressions than target columns |
 | `INSERT INTO trades (sym, sym) VALUES ('a', 'b')` | `42701` column "sym" specified more than once |
 | `INSERT INTO trades (sym) VALUES ('a')`, `Ok` a `boolean` | `0A000` column "Ok" cannot hold a NULL |
-| `INSERT INTO dup VALUES (1 + 1, 2)` | `0A000` INSERT of a value that is not a constant is not supported |
+| `INSERT INTO dup VALUES (1 + 1, 2)` | `0A000` INSERT of a value that is neither a constant nor the time it is is not supported |
+| `INSERT INTO trades (qty) VALUES (now())` | `42804` column "Qty" is of a type that holds no date or time |
+| `INSERT INTO trades (ts) VALUES (now()) RETURNING ts` | `0A000` RETURNING where a value is the time it is is not supported |
 | `INSERT INTO dup SELECT * FROM dup` | `0A000` INSERT ... SELECT is not supported |
 
 A number with a fraction given to a column of whole numbers is rounded as
@@ -704,7 +752,7 @@ A table is a list of columns and their types, and nothing else.
 | `text`, `varchar(n)`, `char(n)` | `STR`; the length is not kept |
 | `boolean` | `B8` |
 | `date`, `time`, `timestamp` | `DATE`, `TIME`, `TIMESTAMP` |
-| `interval` | `TIMESPAN`; it can be read, and written only as NULL |
+| `interval` | `TIMESPAN` |
 | `uuid` | `GUID` |
 
 Rules:
@@ -907,7 +955,11 @@ construct and ends in "is not supported".
 - `LIKE` and `~` with a pattern that is neither a constant nor a
   parameter; a regular expression with brackets, classes or repetition.
 - A cast to a type or a conversion not listed under [Casts](#casts).
-- An `interval` constant, a bit-string constant, `NaN` and `Infinity`.
+- An interval of months or years, `INTERVAL '1' DAY` and `interval(3)`; a
+  bit-string constant, `NaN` and `Infinity`.
+- `date_trunc` to, and `extract` of, a unit not listed under
+  [Dates and times](#dates-and-times); `age`, `to_char`, `date_bin`,
+  `make_date` and `AT TIME ZONE`.
 - A time more precise than a millisecond.
 
 **Changes.**
