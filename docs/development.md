@@ -12,7 +12,7 @@
 | `Makefile` | every target below |
 | `test/*_test.c`, `test/smoke.c` | the unit tests of the library |
 | `test/e2e.sh`, `e2e.rfl`, `e2e.sql`, `e2e.out` | `psql` against the service: the tables, the statements and the answers expected |
-| `test/pgproto.py`, `protocol_test.py`, `service_test.py` | clients written by hand, for what no driver sends |
+| `test/pgproto.py`, `protocol_test.py`, `protocol_fuzz.py`, `service_test.py` | clients written by hand, for what no driver sends |
 | `test/diff.sh`, `test/diff/` | statements that answer as PostgreSQL does, and those known not to |
 | `test/drivers.sh`, `test/drivers/` | the driver and ORM tests |
 | `test/psql/` | what each version of `psql` asks of the catalog |
@@ -119,6 +119,11 @@ Then:
 4. `test/protocol_test.py` sends by hand what no driver does: rows a few
    at a time, results column by column in text and binary, messages
    that are cut short, a statement of 40000 parameters.
+   `test/protocol_fuzz.py` then sends 5000 batches of messages in no
+   order a driver would, some with their bodies spoiled; each must be
+   answered, and the service must be there at the end. The batches are
+   the same every time; another number of them, and another seed, can be
+   given: `protocol_fuzz.py PORT PASSWORD 20000 7`.
 5. Over TLS with the certificate checked, more than a megabyte goes each
    way.
 
