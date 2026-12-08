@@ -137,6 +137,9 @@ enum {
   MAX_KEYS = 8,       /* columns a subquery is tied to the query around it by */
   MAX_DEPTH = 400, /* of an expression inside another */
   MAX_RUN = 3000,  /* tokens of a statement between two commas */
+  MAX_NESTING = 200, /* brackets inside brackets */
+  MAX_SETOPS = 200,  /* UNION, INTERSECT and EXCEPT in one statement */
+  MAX_COLUMNS = 1600, /* of a table and of a result, as in PostgreSQL */
 };
 
 typedef struct {
@@ -2489,6 +2492,8 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
 static bool outs_add(tr_t *t, outs_t *o, const char *name,
                      const PgQuery__Node *n, const col_t *column) {
   char key[24];
+  if (o->n >= MAX_COLUMNS)
+    return fail(t, "54011", "target lists can have at most %d entries", MAX_COLUMNS);
   snprintf(key, sizeof key, " _c%d: ", o->n);
   emit(t, key);
   size_t at = t->out.len;
@@ -4309,6 +4314,10 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
       : c->relation->relpersistence[0] != 'p'  ? "a temporary or unlogged table"
       : c->n_table_elts == 0                   ? "a table with no columns"
                                                : NULL;
+  if (c->n_table_elts > MAX_COLUMNS) {
+    fail(t, "54011", "tables can have at most %d columns", MAX_COLUMNS);
+    return;
+  }
   if (refused != NULL) {
     unsupported(t, refused);
     return;
@@ -4901,10 +4910,14 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
   }
 }
 
-/* Whether `sql` has a run of more than MAX_RUN tokens with no comma or
- * semicolon in it. An expression is no deeper than it has tokens, and the
- * parser, which follows one down on the stack as this translator does,
- * has no limit of its own. */
+/* Whether `sql` may be deeper than the stack is: the parser, which follows
+ * a statement down on the stack as this translator does, has no limit of
+ * its own. An expression is no deeper than it has tokens, so a run of more
+ * than MAX_RUN of them with no comma or semicolon between is too long:
+ * counted inside each pair of brackets apart, a bracketed part for one
+ * token, since a comma in f(a, b) ends no run of what stands around it.
+ * Brackets go MAX_NESTING deep, and a statement has MAX_SETOPS set
+ * operations, which nest though commas stand between them. */
 static bool too_long_a_run(const char *sql) {
   PgQueryScanResult scanned = pg_query_scan(sql);
   PgQuery__ScanResult *scan =
@@ -4912,13 +4925,26 @@ static bool too_long_a_run(const char *sql) {
           ? pg_query__scan_result__unpack(NULL, scanned.pbuf.len,
                                           (const uint8_t *)scanned.pbuf.data)
           : NULL;
-  size_t run = 0;
+  size_t run[MAX_NESTING + 1] = {0}, setops = 0;
+  int depth = 0;
   bool too = false;
   for (size_t i = 0; scan != NULL && i < scan->n_tokens && !too; i++) {
     int k = scan->tokens[i]->token;
-    run = k == PG_QUERY__TOKEN__ASCII_44 || k == PG_QUERY__TOKEN__ASCII_59 ? 0
-                                                                           : run + 1;
-    too = run > MAX_RUN;
+    if (k == PG_QUERY__TOKEN__ASCII_40 || k == PG_QUERY__TOKEN__ASCII_91) {
+      too = ++run[depth] > MAX_RUN || ++depth > MAX_NESTING;
+      if (!too)
+        run[depth] = 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_41 || k == PG_QUERY__TOKEN__ASCII_93) {
+      depth -= depth > 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_44) {
+      run[depth] = 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_59 && depth == 0) {
+      run[0] = setops = 0;
+    } else {
+      setops += k == PG_QUERY__TOKEN__UNION || k == PG_QUERY__TOKEN__INTERSECT ||
+                k == PG_QUERY__TOKEN__EXCEPT;
+      too = ++run[depth] > MAX_RUN || setops > MAX_SETOPS;
+    }
   }
   if (scan != NULL)
     pg_query__scan_result__free_unpacked(scan, NULL);
@@ -4940,8 +4966,10 @@ rpg_parsed_t *rpg_sql_parse(const char *sql, rpg_sql_t *out) {
     return NULL;
   }
   if (too_long_a_run(sql)) {
-    fail(&t, "54001", "an expression of more than %d tokens is not supported",
-         MAX_RUN);
+    fail(&t, "54001",
+         "a statement of more than %d tokens with no comma between, of brackets more "
+         "than %d deep, or of more than %d set operations is not supported",
+         MAX_RUN, MAX_NESTING, MAX_SETOPS);
     free(p);
     return NULL;
   }

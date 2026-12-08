@@ -1081,6 +1081,10 @@ supported`.
 
 **Size.** An expression nested more than 400 deep, or a statement with
 more than 3000 tokens between two commas, is `54001`. A chain of 300
-additions is taken; one of 1000 is not.
+additions is taken; one of 1000 is not. The tokens are counted inside each
+pair of brackets apart, so the commas of `f(a, b) + f(a, b) + ...` end no
+run. Brackets go 200 deep, and a statement has at most 200 `UNION`s; more
+is `54001` as well. A result has at most 1600 columns, and so has a table
+(`54011`), as in PostgreSQL.
 
 [Errors](errors.md) has every SQLSTATE in one table.

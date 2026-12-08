@@ -255,7 +255,10 @@ service itself stays up. See [Errors](errors.md#errors-that-end-the-connection).
   with the statement and the service has no password to open another. The
   other clients, held meanwhile, are served again. Without `-s` a
   statement may take any time, and a rayforce that does not answer holds
-  every client.
+  every client. A statement of the catalog (`pg_catalog`,
+  `information_schema`) is run in the service itself: it is stopped at
+  the same time, with `ERROR` and the same SQLSTATE, and its client
+  stays.
 - **A time for an idle client.** With `-i SECONDS` a client that has sent
   nothing and taken nothing for that long is told `FATAL: terminating
   connection due to idle-session timeout` (SQLSTATE `57P05`) and let go.

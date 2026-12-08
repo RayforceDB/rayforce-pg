@@ -325,6 +325,60 @@ try:
     assert k == b"E" and code(body) == "57P05", (k, body)
     assert closed(other) and 2 <= time.time() - began <= 8, time.time() - began
     alive()
+    # What a client sent while another's statement was waited for is read
+    # before it is judged idle.
+    sock, other = secure(port=strict_port), secure(port=strict_port)
+    time.sleep(2.3)
+    server.send_signal(signal.SIGSTOP)
+    sock.sendall(query(b"SELECT id FROM trades"))
+    time.sleep(0.3)
+    other.sendall(query(b"SELECT count(*) FROM pg_class"))
+    k, body = read(sock)
+    server.send_signal(signal.SIGCONT)
+    assert k == b"E" and code(body) == "57014", (k, body)
+    assert answer(other, b"")[0] == "TDCZ"
+    other.close()
+    # A statement of the catalog, which is run in the service, has no
+    # longer than one of rayforce, and its client stays.
+    wide = connect(pg_port, b"secret")
+    assert answer(wide, query(b"CREATE TABLE wide (" +
+                              b", ".join(b"c%d bigint" % i for i in range(1500)) + b")"))[0] == "CZ"
+    sock = secure(port=strict_port)
+    began = time.time()
+    kinds, bodies = answer(sock, query(
+        b"SELECT count(*) FROM pg_attribute a JOIN pg_attribute b ON a.attrelid = b.attrelid "
+        b"JOIN pg_attribute c ON a.attrelid = c.attrelid JOIN pg_attribute d ON a.attrelid = "
+        b"d.attrelid"))
+    assert kinds == "EZ" and code(bodies[0]) == "57014", (kinds, bodies)
+    assert time.time() - began <= 5, time.time() - began
+    assert answer(sock, query(b"SELECT count(*) FROM pg_class"))[0] == "TDCZ"
+    # A result is so many columns wide and no wider, and a table too.
+    cols = b", ".join([b"c0"] * 1600)
+    assert answer(wide, query(b"SELECT " + cols + b" FROM wide"))[0] == "TCZ"
+    kinds, bodies = answer(wide, query(b"SELECT c1, " + cols + b" FROM wide"))
+    assert kinds == "EZ" and code(bodies[0]) == "54011", (kinds, bodies)
+    kinds, bodies = answer(wide, query(b"CREATE TABLE wider (" +
+                                       b", ".join(b"c%d bigint" % i for i in range(1601)) + b")"))
+    assert kinds == "EZ" and code(bodies[0]) == "54011", (kinds, bodies)
+    assert answer(wide, query(b"DROP TABLE wide"))[0] == "CZ"
+    wide.close()
+    # A client that sends without end, and nothing to answer, leaves the
+    # others their turn, under TLS as without.
+    flood = secure(port=strict_port)
+    flood.setblocking(False)
+    began = time.time()
+    while time.time() - began < 1:
+        try:
+            flood.send(b"H\x00\x00\x00\x04" * 20000)
+        except (BlockingIOError, ssl.SSLWantWriteError, ssl.SSLWantReadError):
+            pass
+        if time.time() - began > 0.3:
+            asked = time.time()
+            assert answer(sock, query(b"SELECT 1"))[0] == "TDCZ"
+            assert time.time() - asked < 0.5, time.time() - asked
+    flood.close()
+    sock.close()
+    alive()
 
     # rayforce goes away: the client it served is told, a new one too, and
     # the service is there when rayforce is back.
