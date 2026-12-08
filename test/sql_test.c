@@ -477,12 +477,13 @@ int main(void) {
      "current_user,session_user,user,current_role");
   /* The time it is, by rayforce's clock in UTC. */
   ok("SELECT now(), current_date, localtime, current_timestamp(3)",
-     "(select {from: (table [_] (list [0])) _c0: (.time.utc) _c1: (as 'DATE (.time.utc)) "
-     "_c2: (as 'TIME (.time.utc)) _c3: (.time.utc)})",
+     "((fn [_clk] (select {from: (table [_] (list [0])) _c0: _clk _c1: (as 'DATE _clk) _c2: "
+     "(as 'TIME _clk) _c3: _clk})) (.time.utc))",
      "now,current_date,localtime,current_timestamp");
   /* date_trunc: a date is the timestamp of its midnight. */
   ok("SELECT date_trunc('month', ts), date_trunc('WEEK', day) FROM trades",
-     "(select {from: Trades _c0: (trunc 'month Ts) _c1: (trunc 'week (as 'TIMESTAMP Day))})",
+     "((fn [_q0 _q1] (select {from: Trades _c0: (trunc _q0 Ts) _c1: (trunc _q1 (as 'TIMESTAMP "
+     "Day))})) 'month 'week)",
      "date_trunc,date_trunc");
   bad("SELECT date_trunc('decade', ts) FROM trades", "0A000", "date_trunc to \"decade\"");
   bad("SELECT date_trunc('day', qty) FROM trades", "0A000", "no date, time or timestamp");
@@ -502,8 +503,8 @@ int main(void) {
   ok("SELECT ts + interval '1 day 02:03:04.5', day - interval '1 week', tm + interval '90 min', "
      "interval '1 h' * 2, interval '1 h' / 4, ts + '3 hours ago' FROM trades",
      "(select {from: Trades _c0: (+ Ts (as 'TIMESPAN 93784500000000)) _c1: (- Day (as "
-     "'TIMESPAN 604800000000000)) _c2: (as 'TIME (% (as 'I64 (+ Tm (as 'TIMESPAN "
-     "5400000000000))) 86400000)) _c3: (as 'TIMESPAN (as 'I64 (* (as 'TIMESPAN 3600000000000) "
+     "'TIMESPAN 604800000000000)) _c2: (as 'TIME (% (+ (as 'I64 Tm) (div (as 'I64 (as 'TIMESPAN "
+     "5400000000000)) 1000000)) 86400000)) _c3: (as 'TIMESPAN (as 'I64 (* (as 'TIMESPAN 3600000000000) "
      "2))) _c4: (as 'TIMESPAN (as 'I64 (/ (as 'TIMESPAN 3600000000000) 4))) _c5: (+ Ts (as "
      "'TIMESPAN -10800000000000))})",
      "?column?,?column?,?column?,?column?,?column?,?column?");
@@ -629,6 +630,14 @@ int main(void) {
             "trades u WHERE u.sym = t.sym AND u.px = t.px AND u.ts < $2)",
             (int8_t[]){RAY_I64, RAY_TIMESTAMP}, 2, (int8_t[]){RAY_I64, RAY_DATE}, 2);
   /* Where it is held equal to nothing, or stands where no join can be added. */
+  bad("SELECT sym FROM trades t WHERE EXISTS (SELECT count(*) + 1 FROM trades u WHERE u.sym = "
+      "t.sym)",
+      "42P01", "as equal to one of its own, in its WHERE");
+  bad("SELECT ts::timestamp(0) FROM trades", "0A000", "rounded to fewer digits");
+  describes("SELECT ts - $1, day - $2, ts - '2026-01-01', ts::timestamp(6), tm::time(3) FROM "
+            "trades",
+            (int8_t[]){RAY_TIMESTAMP, RAY_DATE}, 2,
+            (int8_t[]){RAY_TIMESPAN, RAY_I32, RAY_TIMESPAN, RAY_TIMESTAMP, RAY_TIME}, 5);
   bad("SELECT sym FROM trades t WHERE EXISTS (SELECT count(*) FROM trades u WHERE u.sym = t.sym)",
       "42P01", "as equal to one of its own, in its WHERE");
   bad("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.qty > t.qty)",
@@ -678,10 +687,10 @@ int main(void) {
    * vector, for a vector is written of constants alone. */
   does("INSERT INTO trades (day, ts, tm, ok) VALUES (current_date, now(), '10:00', true), "
      "(NULL, '2024-01-01', localtime, false)",
-     "(do (insert 'Trades (list (as 'SYM [\"\" \"\"]) (as 'I64 [0Nl 0Nl]) (as 'F64 [0Nl 0Nl]) "
-     "(as 'DATE (list (as 'DATE (.time.utc)) 0Nd)) (as 'TIMESTAMP (list (.time.utc) "
-     "2024.01.01D00:00:00.000000000)) (as 'TIME (list 10:00:00.000 (as 'TIME (.time.utc)))) "
-     "(as 'B8 [true false]))) 0)",
+     "((fn [_clk] (do (insert 'Trades (list (as 'SYM [\"\" \"\"]) (as 'I64 [0Nl 0Nl]) (as 'F64 "
+     "[0Nl 0Nl]) (as 'DATE (list (as 'DATE _clk) 0Nd)) (as 'TIMESTAMP (list _clk "
+     "2024.01.01D00:00:00.000000000)) (as 'TIME (list 10:00:00.000 (as 'TIME _clk))) (as 'B8 "
+     "[true false]))) 0)) (.time.utc))",
        "INSERT 0 2");
   bad("INSERT INTO trades (qty) VALUES (now())", "42804", "holds no date or time");
   bad("INSERT INTO trades (ts) VALUES (now()) RETURNING ts", "0A000", "the time it is");

@@ -538,6 +538,7 @@ static bool is_regproc(const PgQuery__TypeCast *c);
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
 static bool reads(tr_t *t, bool catalog);
 static int8_t sub_type(tr_t *t, const PgQuery__SelectStmt *s);
+static void emit_sub(tr_t *t, char *text);
 static bool inner_only(tr_t *t, const PgQuery__SelectStmt *s, PgQuery__Node *expr, bool as_where,
                        int8_t *type);
 
@@ -633,25 +634,26 @@ static const char *value_function(const PgQuery__Node *n) {
 /* CURRENT_DATE, LOCALTIME and the rest that tell the time, written with no
  * brackets: the Rayfall that answers one and its type, or NULL. The clock
  * is rayforce's, in UTC: a timestamp here carries no zone. */
+/* The time is read once for a statement, and is _clk all through it. */
 static const char *clock_function(const PgQuery__Node *n, int8_t *type) {
   if (n->node_case != PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION)
     return NULL;
   switch (n->sqlvalue_function->op) {
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_DATE:
     *type = RAY_DATE;
-    return "(as 'DATE (.time.utc))";
+    return "(as 'DATE _clk)";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME_N:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME_N:
     *type = RAY_TIME;
-    return "(as 'TIME (.time.utc))";
+    return "(as 'TIME _clk)";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP_N:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP_N:
     *type = RAY_TIMESTAMP;
-    return "(.time.utc)";
+    return "_clk";
   default:
     return NULL;
   }
@@ -737,6 +739,12 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (e->lexpr == NULL)
       return r; /* -x is of the type of x */
     int8_t l = type_of(t, e->lexpr);
+    /* what is taken from a date or a time, and is of no type of its own,
+     * is one more of them */
+    if (strcmp(op, "-") == 0 && (l == 0) != (r == 0) &&
+        (is_string_const(l ? e->rexpr : e->lexpr) ||
+         (l ? e->rexpr : e->lexpr)->node_case == PG_QUERY__NODE__NODE_PARAM_REF))
+      l = r = l ? l : r;
     if (strcmp(op, "-") == 0 && l == r && l == RAY_DATE)
       return RAY_I32; /* the days between */
     if (strcmp(op, "-") == 0 && l == r && (l == RAY_TIMESTAMP || l == RAY_TIME))
@@ -1596,6 +1604,11 @@ static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
     unsupported(t, "this type");
   else if (to == RAY_TIMESPAN && c->type_name->n_typmods > 0)
     unsupported(t, "an interval of named fields or of a precision");
+  else if ((to == RAY_TIMESTAMP || to == RAY_TIME) && c->type_name->n_typmods > 0 &&
+           c->type_name->typmods[0]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+           c->type_name->typmods[0]->a_const->val_case == PG_QUERY__A__CONST__VAL_IVAL &&
+           c->type_name->typmods[0]->a_const->ival->ival < (to == RAY_TIME ? 3 : 6))
+    unsupported(t, "a time or timestamp rounded to fewer digits than it is kept to");
   else
     tr_convert(t, c->arg, to);
 }
@@ -1686,7 +1699,13 @@ static void tr_date_part(tr_t *t, const char *fn, const char *unit, const PgQuer
     for (size_t i = 0; i < sizeof floors / sizeof *floors; i++) {
       if (strcmp(low, floors[i]) != 0)
         continue;
-      EMIT(t, "(trunc '", low, " ", open);
+      /* named outside the select: in one, a quoted name that a column
+       * has is that column */
+      char quoted[20];
+      snprintf(quoted, sizeof quoted, "'%s", low);
+      emit(t, "(trunc ");
+      emit_sub(t, strdup(quoted));
+      EMIT(t, " ", open);
       tr_expr(t, arg, RAY_TIMESTAMP);
       EMIT(t, close, ")");
       return;
@@ -1790,7 +1809,7 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
     return;
   }
   if (is_now(f, name)) {
-    emit(t, "(.time.utc)");
+    emit(t, "_clk");
     return;
   }
   if (strcmp(name, "to_timestamp") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
@@ -2113,14 +2132,24 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
      * count on, past the day or before it */
     bool round = sum && ((lt == RAY_TIME && (rt ? rt : rh) == RAY_TIMESPAN) ||
                          (rt == RAY_TIME && (lt ? lt : lh) == RAY_TIMESPAN));
-    emit(t, round ? "(as 'TIME (% (as 'I64 (" : "(");
+    if (round) {
+      /* in milliseconds of 64 bits: a time has 32, and so few hours */
+      bool first = lt == RAY_TIME;
+      EMIT(t, "(as 'TIME (% (", map[i][1], first ? " (as 'I64 " : " (div (as 'I64 ");
+      tr_expr(t, e->lexpr, lh);
+      emit(t, first ? ") (div (as 'I64 " : ") 1000000) (as 'I64 ");
+      tr_expr(t, e->rexpr, rh);
+      emit(t, first ? ") 1000000)) 86400000))" : ")) 86400000))");
+      return;
+    }
+    emit(t, "(");
     emit(t, map[i][1]);
     emit(t, wide ? " " : "");
     emit(t, wide ? wide : " ");
     tr_expr(t, e->lexpr, lh);
     emit(t, wide ? ") " : " ");
     tr_expr(t, e->rexpr, rh);
-    emit(t, round ? ")) 86400000))" : ")");
+    emit(t, ")");
     return;
   }
   fail(t, RPG_UNSUPPORTED, "operator %s is not supported", op);
@@ -3852,7 +3881,7 @@ static char *decorrelate(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o,
   for (size_t i = 0; i < s->n_target_list; i++)
     if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
         s->target_list[i]->res_target->val == NULL ||
-        agg_name(s->target_list[i]->res_target->val) != NULL)
+        has_agg(s->target_list[i]->res_target->val))
       return NULL; /* an aggregate is a row whatever it counts */
   bool all = w->node_case == PG_QUERY__NODE__NODE_BOOL_EXPR &&
              w->bool_expr->boolop == PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR;
@@ -3949,6 +3978,8 @@ static bool tr_joined(tr_t *t, const PgQuery__SubLink *l) {
               s->limit_count->a_const->val_case != PG_QUERY__A__CONST__VAL_IVAL ||
               s->limit_count->a_const->ival->ival < 1))
     return false;
+  /* LIMIT 2 of two rows is two rows still, where one value is asked for */
+  cut = cut && (exists || in || s->limit_count->a_const->ival->ival == 1);
   for (size_t i = 0; i < s->n_target_list; i++)
     if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
         s->target_list[i]->res_target->val == NULL ||
@@ -5078,6 +5109,12 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
       /* the subqueries of its expressions are run before the statement */
       rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
       emit_with_subs(&t, (char *)body.data, &subs);
+      rpg_put_bytes(&t.out, "", 1);
+      rpg_buf_free(&body);
+    }
+    if (!t.failed && !t.out.oom && strstr((char *)t.out.data, "_clk") != NULL) {
+      rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
+      EMIT(&t, "((fn [_clk] ", (char *)body.data, ") (.time.utc))");
       rpg_put_bytes(&t.out, "", 1);
       rpg_buf_free(&body);
     }
