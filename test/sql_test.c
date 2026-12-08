@@ -172,6 +172,17 @@ static void bad(const char *sql, const char *sqlstate, const char *text) {
   rpg_sql_free(&r);
 }
 
+/* `head`, `part` n times, `tail`. */
+static const char *repeated(const char *head, const char *part, int n, const char *tail) {
+  static char sql[600000];
+  size_t at = (size_t)snprintf(sql, sizeof sql, "%s", head);
+  for (int i = 0; i < n && at < sizeof sql; i++)
+    at += (size_t)snprintf(sql + at, sizeof sql - at, "%s", part);
+  if (at < sizeof sql)
+    snprintf(sql + at, sizeof sql - at, "%s", tail);
+  return sql;
+}
+
 int main(void) {
   ray_runtime_t *rt = ray_runtime_create(0, NULL);
   ray_t *t = ray_eval_str(
@@ -466,12 +477,13 @@ int main(void) {
      "current_user,session_user,user,current_role");
   /* The time it is, by rayforce's clock in UTC. */
   ok("SELECT now(), current_date, localtime, current_timestamp(3)",
-     "(select {from: (table [_] (list [0])) _c0: (.time.utc) _c1: (as 'DATE (.time.utc)) "
-     "_c2: (as 'TIME (.time.utc)) _c3: (.time.utc)})",
+     "((fn [_clk] (select {from: (table [_] (list [0])) _c0: _clk _c1: (as 'DATE _clk) _c2: "
+     "(as 'TIME _clk) _c3: _clk})) (.time.utc))",
      "now,current_date,localtime,current_timestamp");
   /* date_trunc: a date is the timestamp of its midnight. */
   ok("SELECT date_trunc('month', ts), date_trunc('WEEK', day) FROM trades",
-     "(select {from: Trades _c0: (trunc 'month Ts) _c1: (trunc 'week (as 'TIMESTAMP Day))})",
+     "((fn [_q0 _q1] (select {from: Trades _c0: (trunc _q0 Ts) _c1: (trunc _q1 (as 'TIMESTAMP "
+     "Day))})) 'month 'week)",
      "date_trunc,date_trunc");
   bad("SELECT date_trunc('decade', ts) FROM trades", "0A000", "date_trunc to \"decade\"");
   bad("SELECT date_trunc('day', qty) FROM trades", "0A000", "no date, time or timestamp");
@@ -491,8 +503,8 @@ int main(void) {
   ok("SELECT ts + interval '1 day 02:03:04.5', day - interval '1 week', tm + interval '90 min', "
      "interval '1 h' * 2, interval '1 h' / 4, ts + '3 hours ago' FROM trades",
      "(select {from: Trades _c0: (+ Ts (as 'TIMESPAN 93784500000000)) _c1: (- Day (as "
-     "'TIMESPAN 604800000000000)) _c2: (as 'TIME (% (as 'I64 (+ Tm (as 'TIMESPAN "
-     "5400000000000))) 86400000)) _c3: (as 'TIMESPAN (as 'I64 (* (as 'TIMESPAN 3600000000000) "
+     "'TIMESPAN 604800000000000)) _c2: (as 'TIME (% (+ (as 'I64 Tm) (div (as 'I64 (as 'TIMESPAN "
+     "5400000000000)) 1000000)) 86400000)) _c3: (as 'TIMESPAN (as 'I64 (* (as 'TIMESPAN 3600000000000) "
      "2))) _c4: (as 'TIMESPAN (as 'I64 (/ (as 'TIMESPAN 3600000000000) 4))) _c5: (+ Ts (as "
      "'TIMESPAN -10800000000000))})",
      "?column?,?column?,?column?,?column?,?column?,?column?");
@@ -618,6 +630,22 @@ int main(void) {
             "trades u WHERE u.sym = t.sym AND u.px = t.px AND u.ts < $2)",
             (int8_t[]){RAY_I64, RAY_TIMESTAMP}, 2, (int8_t[]){RAY_I64, RAY_DATE}, 2);
   /* Where it is held equal to nothing, or stands where no join can be added. */
+  bad("SELECT sym FROM trades t WHERE EXISTS (SELECT count(*) + 1 FROM trades u WHERE u.sym = "
+      "t.sym)",
+      "42P01", "as equal to one of its own, in its WHERE");
+  bad("SELECT ts::timestamp(0) FROM trades", "0A000", "rounded to fewer digits");
+  /* LIMIT 2 of a subquery asked for its value leaves the check of one row. */
+  ok("SELECT sym, (SELECT u.px FROM trades u WHERE u.qty = t.qty LIMIT 2) FROM trades t",
+     "((fn [_q0] (select {from: (left-join [_e5_0] (update {from: Trades _e5_0: Qty}) (select "
+     "{from: _q0 _e5_0: _c0 _d5_v: _c1})) _c0: Sym _c1: _d5_v})) ((fn [_r] (if (> (max (at _r "
+     "'_c2)) 1) (raise \"[21000] more than one row returned by a subquery used as an "
+     "expression\") _r)) (select {from: (select {from: Trades by: {_g0: Qty} _a0: (min Px) _a1: "
+     "(count Sym) where: (not (nil? Qty))}) _c0: _g0 _c1: _a0 _c2: _a1})))",
+     "Sym,px");
+  describes("SELECT ts - $1, day - $2, ts - '2026-01-01', ts::timestamp(6), tm::time(3) FROM "
+            "trades",
+            (int8_t[]){RAY_TIMESTAMP, RAY_DATE}, 2,
+            (int8_t[]){RAY_TIMESPAN, RAY_I32, RAY_TIMESPAN, RAY_TIMESTAMP, RAY_TIME}, 5);
   bad("SELECT sym FROM trades t WHERE EXISTS (SELECT count(*) FROM trades u WHERE u.sym = t.sym)",
       "42P01", "as equal to one of its own, in its WHERE");
   bad("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.qty > t.qty)",
@@ -667,10 +695,10 @@ int main(void) {
    * vector, for a vector is written of constants alone. */
   does("INSERT INTO trades (day, ts, tm, ok) VALUES (current_date, now(), '10:00', true), "
      "(NULL, '2024-01-01', localtime, false)",
-     "(do (insert 'Trades (list (as 'SYM [\"\" \"\"]) (as 'I64 [0Nl 0Nl]) (as 'F64 [0Nl 0Nl]) "
-     "(as 'DATE (list (as 'DATE (.time.utc)) 0Nd)) (as 'TIMESTAMP (list (.time.utc) "
-     "2024.01.01D00:00:00.000000000)) (as 'TIME (list 10:00:00.000 (as 'TIME (.time.utc)))) "
-     "(as 'B8 [true false]))) 0)",
+     "((fn [_clk] (do (insert 'Trades (list (as 'SYM [\"\" \"\"]) (as 'I64 [0Nl 0Nl]) (as 'F64 "
+     "[0Nl 0Nl]) (as 'DATE (list (as 'DATE _clk) 0Nd)) (as 'TIMESTAMP (list _clk "
+     "2024.01.01D00:00:00.000000000)) (as 'TIME (list 10:00:00.000 (as 'TIME _clk))) (as 'B8 "
+     "[true false]))) 0)) (.time.utc))",
        "INSERT 0 2");
   bad("INSERT INTO trades (qty) VALUES (now())", "42804", "holds no date or time");
   bad("INSERT INTO trades (ts) VALUES (now()) RETURNING ts", "0A000", "the time it is");
@@ -842,6 +870,17 @@ int main(void) {
   chain(300, NULL);
   chain(1000, "54001");
   chain(100000, "54001");
+  /* A comma inside a bracket ends no run around it; brackets and set
+   * operations go only so deep; a result and a table only so wide. */
+  bad(repeated("SELECT coalesce(1, 1)", " + coalesce(1, 1)", 20000, ""), "54001",
+      "with no comma between");
+  bad(repeated("SELECT 1, 1", " UNION ALL SELECT 1, 1", 20000, ""), "54001", "set operations");
+  bad(repeated("SELECT x FROM ", "(SELECT 1 AS x, 2 FROM ", 1500, "trades"), "54001",
+      "brackets more than 200 deep");
+  bad(repeated("SELECT qty", ", qty", 1600, " FROM trades"), "54011",
+      "target lists can have at most 1600 entries");
+  bad(repeated("CREATE TABLE w (c int", ", c int", 1600, ")"), "54011",
+      "tables can have at most 1600 columns");
   /* As drivers and ORMs write it: a column under its schema and table, a
    * list as an array, a cast on each value. */
   ok("SELECT public.trades.sym FROM public.trades WHERE "

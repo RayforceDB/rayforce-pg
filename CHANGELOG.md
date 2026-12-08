@@ -53,6 +53,43 @@ may take from the others.
 
 ### Bug fixes
 
+- **The time is one all through a statement.** Each `now()`,
+  `current_timestamp` and `current_date` read the clock for itself, and in
+  some places once a row: two `now()` in one `INSERT` differed, and
+  `WHERE n = now()` over a subquery that took `now()` found nothing.
+- **`EXISTS` of an aggregate that names the row around it is refused.**
+  `EXISTS (SELECT count(*) + 1 FROM u WHERE u.k = t.k)` is true of every
+  row, and was answered as though it had no aggregate.
+- **A subquery asked for its value with `LIMIT 2` is two rows still**, and
+  refused with `21000` where it has them; it was cut to one.
+- **A time moved by more than some 596 hours is a time**, not NULL.
+- **`date_trunc` in an expression, in a table with a column named as a
+  unit is** (`day`, `month`, `hour`), is answered; rayforce took the unit
+  for the column.
+- **A string or a parameter taken from a timestamp or a date** is
+  described as what it gives, an interval or a number of days; a client
+  that reads in binary was refused the row.
+- **`timestamp(0)` and its kin are refused** where they would round; they
+  were taken and did not.
+- **A long statement can no longer stop the service.** A chain such as
+  `f(1, 1) + f(1, 1) + ...` of twenty thousand terms, as many `UNION ALL`s,
+  or `(SELECT 1, (SELECT 1, ...` nested fifteen hundred deep overflowed the
+  stack: a comma in a bracket began the count of tokens anew. They are
+  refused with `54001`, as are brackets more than 200 deep and more than
+  200 set operations in a statement.
+- **A result or a table of more than 1600 columns is refused** (`54011`).
+  One of 4096 stopped rayforce, and with it lost what it held in memory.
+- **`-s` holds for statements of the catalog.** They are run in the
+  service, and had any time and any memory: a join of `pg_attribute` to
+  itself four times took the service down.
+- **A client under TLS that sends without end no longer holds the
+  others.** What it had sent was read to its end before anyone else was
+  served.
+- **Answers a client has taken are no longer kept.** Of a row of answers
+  read slowly but steadily, all that was sent stayed in memory until the
+  last was.
+- **`-i` no longer lets go a client that has just asked.** What it sent
+  while another's statement was waited for was unread when it was judged.
 - **Clients that do not log in can no longer keep others out.** 256 idle
   connections, with no password, filled the service for a minute. At most
   64 may now be yet to log in: one more, and the one that has waited

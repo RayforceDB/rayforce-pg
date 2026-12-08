@@ -137,6 +137,9 @@ enum {
   MAX_KEYS = 8,       /* columns a subquery is tied to the query around it by */
   MAX_DEPTH = 400, /* of an expression inside another */
   MAX_RUN = 3000,  /* tokens of a statement between two commas */
+  MAX_NESTING = 200, /* brackets inside brackets */
+  MAX_SETOPS = 200,  /* UNION, INTERSECT and EXCEPT in one statement */
+  MAX_COLUMNS = 1600, /* of a table and of a result, as in PostgreSQL */
 };
 
 typedef struct {
@@ -535,6 +538,7 @@ static bool is_regproc(const PgQuery__TypeCast *c);
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
 static bool reads(tr_t *t, bool catalog);
 static int8_t sub_type(tr_t *t, const PgQuery__SelectStmt *s);
+static void emit_sub(tr_t *t, char *text);
 static bool inner_only(tr_t *t, const PgQuery__SelectStmt *s, PgQuery__Node *expr, bool as_where,
                        int8_t *type);
 
@@ -630,25 +634,26 @@ static const char *value_function(const PgQuery__Node *n) {
 /* CURRENT_DATE, LOCALTIME and the rest that tell the time, written with no
  * brackets: the Rayfall that answers one and its type, or NULL. The clock
  * is rayforce's, in UTC: a timestamp here carries no zone. */
+/* The time is read once for a statement, and is _clk all through it. */
 static const char *clock_function(const PgQuery__Node *n, int8_t *type) {
   if (n->node_case != PG_QUERY__NODE__NODE_SQLVALUE_FUNCTION)
     return NULL;
   switch (n->sqlvalue_function->op) {
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_DATE:
     *type = RAY_DATE;
-    return "(as 'DATE (.time.utc))";
+    return "(as 'DATE _clk)";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIME_N:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIME_N:
     *type = RAY_TIME;
-    return "(as 'TIME (.time.utc))";
+    return "(as 'TIME _clk)";
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_CURRENT_TIMESTAMP_N:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP:
   case PG_QUERY__SQLVALUE_FUNCTION_OP__SVFOP_LOCALTIMESTAMP_N:
     *type = RAY_TIMESTAMP;
-    return "(.time.utc)";
+    return "_clk";
   default:
     return NULL;
   }
@@ -734,6 +739,12 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     if (e->lexpr == NULL)
       return r; /* -x is of the type of x */
     int8_t l = type_of(t, e->lexpr);
+    /* what is taken from a date or a time, and is of no type of its own,
+     * is one more of them */
+    if (strcmp(op, "-") == 0 && (l == 0) != (r == 0) &&
+        (is_string_const(l ? e->rexpr : e->lexpr) ||
+         (l ? e->rexpr : e->lexpr)->node_case == PG_QUERY__NODE__NODE_PARAM_REF))
+      l = r = l ? l : r;
     if (strcmp(op, "-") == 0 && l == r && l == RAY_DATE)
       return RAY_I32; /* the days between */
     if (strcmp(op, "-") == 0 && l == r && (l == RAY_TIMESTAMP || l == RAY_TIME))
@@ -1593,6 +1604,11 @@ static void tr_cast(tr_t *t, const PgQuery__TypeCast *c) {
     unsupported(t, "this type");
   else if (to == RAY_TIMESPAN && c->type_name->n_typmods > 0)
     unsupported(t, "an interval of named fields or of a precision");
+  else if ((to == RAY_TIMESTAMP || to == RAY_TIME) && c->type_name->n_typmods > 0 &&
+           c->type_name->typmods[0]->node_case == PG_QUERY__NODE__NODE_A_CONST &&
+           c->type_name->typmods[0]->a_const->val_case == PG_QUERY__A__CONST__VAL_IVAL &&
+           c->type_name->typmods[0]->a_const->ival->ival < (to == RAY_TIME ? 3 : 6))
+    unsupported(t, "a time or timestamp rounded to fewer digits than it is kept to");
   else
     tr_convert(t, c->arg, to);
 }
@@ -1683,7 +1699,13 @@ static void tr_date_part(tr_t *t, const char *fn, const char *unit, const PgQuer
     for (size_t i = 0; i < sizeof floors / sizeof *floors; i++) {
       if (strcmp(low, floors[i]) != 0)
         continue;
-      EMIT(t, "(trunc '", low, " ", open);
+      /* named outside the select: in one, a quoted name that a column
+       * has is that column */
+      char quoted[20];
+      snprintf(quoted, sizeof quoted, "'%s", low);
+      emit(t, "(trunc ");
+      emit_sub(t, strdup(quoted));
+      EMIT(t, " ", open);
       tr_expr(t, arg, RAY_TIMESTAMP);
       EMIT(t, close, ")");
       return;
@@ -1787,7 +1809,7 @@ static void tr_call(tr_t *t, const PgQuery__FuncCall *f) {
     return;
   }
   if (is_now(f, name)) {
-    emit(t, "(.time.utc)");
+    emit(t, "_clk");
     return;
   }
   if (strcmp(name, "to_timestamp") == 0 && f->n_args == 1 && (is_int(arg) || is_float(arg))) {
@@ -2110,14 +2132,24 @@ static void tr_op(tr_t *t, const PgQuery__AExpr *e) {
      * count on, past the day or before it */
     bool round = sum && ((lt == RAY_TIME && (rt ? rt : rh) == RAY_TIMESPAN) ||
                          (rt == RAY_TIME && (lt ? lt : lh) == RAY_TIMESPAN));
-    emit(t, round ? "(as 'TIME (% (as 'I64 (" : "(");
+    if (round) {
+      /* in milliseconds of 64 bits: a time has 32, and so few hours */
+      bool first = lt == RAY_TIME;
+      EMIT(t, "(as 'TIME (% (", map[i][1], first ? " (as 'I64 " : " (div (as 'I64 ");
+      tr_expr(t, e->lexpr, lh);
+      emit(t, first ? ") (div (as 'I64 " : ") 1000000) (as 'I64 ");
+      tr_expr(t, e->rexpr, rh);
+      emit(t, first ? ") 1000000)) 86400000))" : ")) 86400000))");
+      return;
+    }
+    emit(t, "(");
     emit(t, map[i][1]);
     emit(t, wide ? " " : "");
     emit(t, wide ? wide : " ");
     tr_expr(t, e->lexpr, lh);
     emit(t, wide ? ") " : " ");
     tr_expr(t, e->rexpr, rh);
-    emit(t, round ? ")) 86400000))" : ")");
+    emit(t, ")");
     return;
   }
   fail(t, RPG_UNSUPPORTED, "operator %s is not supported", op);
@@ -2489,6 +2521,8 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
 static bool outs_add(tr_t *t, outs_t *o, const char *name,
                      const PgQuery__Node *n, const col_t *column) {
   char key[24];
+  if (o->n >= MAX_COLUMNS)
+    return fail(t, "54011", "target lists can have at most %d entries", MAX_COLUMNS);
   snprintf(key, sizeof key, " _c%d: ", o->n);
   emit(t, key);
   size_t at = t->out.len;
@@ -3847,7 +3881,7 @@ static char *decorrelate(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o,
   for (size_t i = 0; i < s->n_target_list; i++)
     if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
         s->target_list[i]->res_target->val == NULL ||
-        agg_name(s->target_list[i]->res_target->val) != NULL)
+        has_agg(s->target_list[i]->res_target->val))
       return NULL; /* an aggregate is a row whatever it counts */
   bool all = w->node_case == PG_QUERY__NODE__NODE_BOOL_EXPR &&
              w->bool_expr->boolop == PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR;
@@ -3944,6 +3978,8 @@ static bool tr_joined(tr_t *t, const PgQuery__SubLink *l) {
               s->limit_count->a_const->val_case != PG_QUERY__A__CONST__VAL_IVAL ||
               s->limit_count->a_const->ival->ival < 1))
     return false;
+  /* LIMIT 2 of two rows is two rows still, where one value is asked for */
+  cut = cut && (exists || in || s->limit_count->a_const->ival->ival == 1);
   for (size_t i = 0; i < s->n_target_list; i++)
     if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
         s->target_list[i]->res_target->val == NULL ||
@@ -4309,6 +4345,10 @@ static void tr_create(tr_t *t, const PgQuery__CreateStmt *c, rpg_sql_t *stmt) {
       : c->relation->relpersistence[0] != 'p'  ? "a temporary or unlogged table"
       : c->n_table_elts == 0                   ? "a table with no columns"
                                                : NULL;
+  if (c->n_table_elts > MAX_COLUMNS) {
+    fail(t, "54011", "tables can have at most %d columns", MAX_COLUMNS);
+    return;
+  }
   if (refused != NULL) {
     unsupported(t, refused);
     return;
@@ -4901,10 +4941,14 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
   }
 }
 
-/* Whether `sql` has a run of more than MAX_RUN tokens with no comma or
- * semicolon in it. An expression is no deeper than it has tokens, and the
- * parser, which follows one down on the stack as this translator does,
- * has no limit of its own. */
+/* Whether `sql` may be deeper than the stack is: the parser, which follows
+ * a statement down on the stack as this translator does, has no limit of
+ * its own. An expression is no deeper than it has tokens, so a run of more
+ * than MAX_RUN of them with no comma or semicolon between is too long:
+ * counted inside each pair of brackets apart, a bracketed part for one
+ * token, since a comma in f(a, b) ends no run of what stands around it.
+ * Brackets go MAX_NESTING deep, and a statement has MAX_SETOPS set
+ * operations, which nest though commas stand between them. */
 static bool too_long_a_run(const char *sql) {
   PgQueryScanResult scanned = pg_query_scan(sql);
   PgQuery__ScanResult *scan =
@@ -4912,13 +4956,26 @@ static bool too_long_a_run(const char *sql) {
           ? pg_query__scan_result__unpack(NULL, scanned.pbuf.len,
                                           (const uint8_t *)scanned.pbuf.data)
           : NULL;
-  size_t run = 0;
+  size_t run[MAX_NESTING + 1] = {0}, setops = 0;
+  int depth = 0;
   bool too = false;
   for (size_t i = 0; scan != NULL && i < scan->n_tokens && !too; i++) {
     int k = scan->tokens[i]->token;
-    run = k == PG_QUERY__TOKEN__ASCII_44 || k == PG_QUERY__TOKEN__ASCII_59 ? 0
-                                                                           : run + 1;
-    too = run > MAX_RUN;
+    if (k == PG_QUERY__TOKEN__ASCII_40 || k == PG_QUERY__TOKEN__ASCII_91) {
+      too = ++run[depth] > MAX_RUN || ++depth > MAX_NESTING;
+      if (!too)
+        run[depth] = 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_41 || k == PG_QUERY__TOKEN__ASCII_93) {
+      depth -= depth > 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_44) {
+      run[depth] = 0;
+    } else if (k == PG_QUERY__TOKEN__ASCII_59 && depth == 0) {
+      run[0] = setops = 0;
+    } else {
+      setops += k == PG_QUERY__TOKEN__UNION || k == PG_QUERY__TOKEN__INTERSECT ||
+                k == PG_QUERY__TOKEN__EXCEPT;
+      too = ++run[depth] > MAX_RUN || setops > MAX_SETOPS;
+    }
   }
   if (scan != NULL)
     pg_query__scan_result__free_unpacked(scan, NULL);
@@ -4940,8 +4997,10 @@ rpg_parsed_t *rpg_sql_parse(const char *sql, rpg_sql_t *out) {
     return NULL;
   }
   if (too_long_a_run(sql)) {
-    fail(&t, "54001", "an expression of more than %d tokens is not supported",
-         MAX_RUN);
+    fail(&t, "54001",
+         "a statement of more than %d tokens with no comma between, of brackets more "
+         "than %d deep, or of more than %d set operations is not supported",
+         MAX_RUN, MAX_NESTING, MAX_SETOPS);
     free(p);
     return NULL;
   }
@@ -5050,6 +5109,12 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
       /* the subqueries of its expressions are run before the statement */
       rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
       emit_with_subs(&t, (char *)body.data, &subs);
+      rpg_put_bytes(&t.out, "", 1);
+      rpg_buf_free(&body);
+    }
+    if (!t.failed && !t.out.oom && strstr((char *)t.out.data, "_clk") != NULL) {
+      rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
+      EMIT(&t, "((fn [_clk] ", (char *)body.data, ") (.time.utc))");
       rpg_put_bytes(&t.out, "", 1);
       rpg_buf_free(&body);
     }

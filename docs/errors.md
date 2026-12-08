@@ -51,6 +51,7 @@ refuses what it cannot translate. Nothing has been run when it does.
 | `22007` | a constant that is no date, time or timestamp | `invalid input syntax for type date: "2024-02-31"` |
 | `22003` | a constant out of its type's range | `value "32768" is out of range for type smallint` |
 | `54001` | a statement too deep or too long | `an expression nested more than 400 deep is not supported` |
+| `54011` | a result or a table too wide | `target lists can have at most 1600 entries` |
 | `53200` | out of memory while translating | `out of memory` |
 
 `0A000` is the one to expect most. Its message names what was refused,
