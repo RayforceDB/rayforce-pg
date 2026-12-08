@@ -401,6 +401,18 @@ static int16_t format_of(const int16_t *formats, int n, int col) {
   return n == 0 ? 0 : n == 1 ? formats[0] : col < n ? formats[col] : 0;
 }
 
+/* The PostgreSQL type of column i of a result, 0 for none. Of no rows
+ * rayforce has nothing to tell the type of some expressions by, and gives
+ * a list of nothing: the type is then the one the statement was found to
+ * have. */
+static uint32_t col_oid(const rpg_sql_t *stmt, ray_t *tbl, int i) {
+  ray_t *col = ray_table_col_idx(tbl, i);
+  uint32_t oid = col == NULL || RAY_IS_ERR(col) ? 0 : rpg_type_oid(col->type);
+  if (oid == 0 && col != NULL && !RAY_IS_ERR(col) && ray_table_nrows(tbl) == 0)
+    oid = rpg_type_oid(stmt->types[i]);
+  return oid;
+}
+
 /* Whether `tbl` is the result `stmt` promised, of types PostgreSQL has;
  * the client is told when it is not. */
 static bool check_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
@@ -411,7 +423,7 @@ static bool check_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
   }
   for (int i = 0; i < ncols; i++) {
     ray_t *col = ray_table_col_idx(tbl, i);
-    if (col == NULL || RAY_IS_ERR(col) || rpg_type_oid(col->type) == 0) {
+    if (col_oid(stmt, tbl, i) == 0) {
       char msg[256];
       snprintf(msg, sizeof msg, "column \"%s\" has a type with no PostgreSQL type",
                stmt->names[i]);
@@ -479,7 +491,7 @@ static bool put_table(client_t *c, const rpg_sql_t *stmt, ray_t *tbl) {
     return false;
   }
   for (int i = 0; i < stmt->ncols; i++)
-    oids[i] = rpg_type_oid(ray_table_col_idx(tbl, i)->type);
+    oids[i] = col_oid(stmt, tbl, i);
   put_row_desc(c, stmt, oids, NULL, 0);
   free(oids);
   int64_t nrows = ray_table_nrows(tbl);
@@ -878,8 +890,7 @@ static void on_describe(client_t *c, const rpg_msg_t *m) {
   }
   p->oids = oids;
   for (int k = 0; k < p->stmt.ncols; k++) {
-    oids[k] = p->ran ? rpg_type_oid(ray_table_col_idx(p->res, k)->type)
-                     : rpg_type_oid(p->stmt.types[k]);
+    oids[k] = p->ran ? col_oid(&p->stmt, p->res, k) : rpg_type_oid(p->stmt.types[k]);
     if (oids[k] == 0) {
       ext_error(c, "42P18", "could not determine the data type of column \"%s\"",
                 p->stmt.names[k]);
