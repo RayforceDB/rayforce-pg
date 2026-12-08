@@ -19,7 +19,7 @@ settings.configure(
 django.setup()
 
 from django.db import DatabaseError, connection, models, transaction  # noqa: E402
-from django.db.models import Count, F, Max, Q, Sum  # noqa: E402
+from django.db.models import Count, Exists, F, Max, OuterRef, Q, Sum  # noqa: E402
 
 
 class Order(models.Model):
@@ -121,7 +121,9 @@ refused("0A000", lambda: all_.filter(id__gt=3).delete())
 connection.close()
 refused("0A000", in_a_transaction)
 connection.close()
-refused("0A000", lambda: all_.filter(id__in=all_.filter(ok=True).values("id")).count())
+same(all_.filter(id__in=all_.filter(ok=True).values("id")).count(), all_.filter(ok=True).count())
+same(ids(all_.filter(Exists(all_.filter(sym=OuterRef("sym"), ok=True))).order_by("id")),
+     ids(all_.filter(sym__in=list(all_.filter(ok=True).values_list("sym", flat=True))).order_by("id")))
 same("orders" in connection.introspection.table_names(), True)
 
 with connection.cursor() as c:

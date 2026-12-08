@@ -141,6 +141,18 @@ kinds, bodies = answer(sock, parse(b"", b"SELECT a.id FROM trades a LEFT JOIN tr
 assert kinds[:3] == "1tT" and kinds[-2:] == "CZ" and "E" not in kinds, kinds
 assert bodies[1][:2] == struct.pack("!H", 1), bodies[1]
 
+# A parameter in a subquery is one of the statement's, in IN, in EXISTS made
+# IN, and in one asked for its value.
+kinds, bodies = answer(sock, parse(b"", b"SELECT id FROM trades t WHERE id IN (SELECT id FROM "
+                                        b"trades WHERE qty > $1) AND EXISTS (SELECT 1 FROM "
+                                        b"trades u WHERE u.id = t.id AND u.id < $2) AND id >= "
+                                        b"(SELECT min(id) FROM trades WHERE id > $3) ORDER BY id"),
+                       describe(b"S", b""), bind(b"", b"", [b"50", b"4", b"1"]), execute(b"", 0),
+                       SYNC)
+assert kinds == "1tT2DCZ", (kinds, bodies)
+assert bodies[1] == struct.pack("!HIII", 3, 20, 23, 23), bodies[1]
+assert bodies[4].endswith(b"2"), bodies[4]
+
 # What a statement is described as is what its rows come as: a client that
 # asks of the statement alone, and in binary, is not refused its rows.
 answer(sock, query(b"CREATE TABLE mixed (h smallint, a int, b bigint, f float8, r real, "

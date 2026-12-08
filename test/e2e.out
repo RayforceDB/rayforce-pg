@@ -81,6 +81,22 @@ INSERT 0 2
 ERROR:  column "k" is of a type that holds no date or time
 ERROR:  RETURNING where a value is the time it is is not supported
 DROP TABLE
+2|GOOG
+4|MSFT
+2
+3
+4
+1|f|NULL
+2|f|NULL
+3|f|NULL
+4|t|NULL
+4
+f|5
+NULL|1
+AAPL|1
+ERROR:  more than one row returned by a subquery used as an expression
+ERROR:  subquery has too many columns
+ERROR:  missing FROM-clause entry for table "t"; a subquery sees a column of the query around it in EXISTS alone, by one equality
 ERROR:  an interval of months or years is not supported
 ERROR:  invalid input syntax for type interval: "soon"
 ERROR:  extract of "year" is not supported for this type

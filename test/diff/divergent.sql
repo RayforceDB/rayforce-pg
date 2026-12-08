@@ -55,3 +55,11 @@ SELECT extract(second FROM ts) FROM trades WHERE id = 2
 SELECT date_trunc('month', day), to_timestamp(86400) FROM trades WHERE id = 1
 # A time is kept to the millisecond.
 SELECT ts::time FROM trades WHERE id = 1
+# NOT IN takes a NULL of the subquery for a value like another, where
+# PostgreSQL then finds no row at all.
+SELECT k FROM edge WHERE k NOT IN (SELECT i2 FROM edge) AND k < 4 ORDER BY k
+# A subquery sees a column of the query around it in EXISTS alone, by one
+# equality.
+SELECT id, (SELECT name FROM syms s WHERE s.sym = t.sym) FROM trades t ORDER BY id
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym AND s.lot = t.qty)
+SELECT id FROM trades t WHERE qty IN (SELECT lot FROM syms s WHERE s.sym = t.sym)

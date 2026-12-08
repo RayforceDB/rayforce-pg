@@ -259,8 +259,12 @@ int main(void) {
   expect("SELECT relname FROM pg_class WHERE EXISTS (SELECT 1 FROM pg_index i WHERE "
          "i.indrelid = pg_class.oid) OR relname = 'notes'",
          "notes\n");
-  expect("SELECT (SELECT relname FROM pg_class) FROM pg_namespace",
-         "ERROR 0A000 a subquery in an expression");
+  /* A subquery in an expression reads the catalog as any query does. */
+  expect("SELECT nspname FROM pg_namespace WHERE oid IN (SELECT relnamespace FROM pg_class) "
+         "AND EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_namespace.oid)",
+         "public\n");
+  expect("SELECT (SELECT count(*) FROM pg_class WHERE relkind = 'r') > 0",
+         "t\n");
   /* Two items in FROM joined by WHERE, and an outer join onto a table
    * that is always empty, as pgjdbc lists tables. */
   expect("SELECT NULL AS TABLE_CAT, n.nspname AS TABLE_SCHEM, c.relname, CASE "

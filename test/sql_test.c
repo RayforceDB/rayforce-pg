@@ -353,8 +353,6 @@ int main(void) {
      "[\"e49a3eb4-5a61-488a-a195-b430d0cce14c\" \"00000000-0000-0000-0000-000000000001\"])) "
      "(not (in u (as 'GUID [\"00000000-0000-0000-0000-000000000002\"]))))})",
      "h");
-  bad("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades)", "0A000",
-      "a subquery in an expression");
   bad("SELECT DISTINCT ON (sym) sym FROM trades", "0A000", "DISTINCT ON");
   bad("SELECT * FROM trades, dup", "0A000", "CROSS JOIN");
   bad("SELECT * FROM trades, dup, dup d2 WHERE trades.qty = dup.k", "0A000",
@@ -525,6 +523,86 @@ int main(void) {
                        RAY_TIMESTAMP, RAY_TIME, RAY_TIMESPAN, RAY_TIMESTAMP, RAY_TIMESTAMP,
                        RAY_TIMESTAMP, RAY_TIMESPAN},
             13);
+  /* A subquery in an expression is run once, before the query, and given
+   * to it under a name: a select would take its quoted names for columns. */
+  ok("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades WHERE ok)",
+     "((fn [_q0] (select {from: Trades _c0: Sym where: (in Qty _q0)})) (at (select {from: "
+     "Trades _c0: Qty where: Ok}) '_c0))",
+     "Sym");
+  ok("SELECT sym FROM trades WHERE qty NOT IN (SELECT qty FROM trades) AND EXISTS (SELECT 1 "
+     "FROM trades WHERE qty > 5)",
+     "((fn [_q0 _q1] (select {from: Trades _c0: Sym where: (and (not (in Qty _q0)) _q1)})) (at "
+     "(select {from: Trades _c0: Qty}) '_c0) (> (count (select {from: Trades _c0: 1 where: (> "
+     "Qty 5)})) 0))",
+     "Sym");
+  /* One for its value: NULL of no rows, refused of more than one. */
+  ok("SELECT sym FROM trades WHERE px > (SELECT avg(px) FROM trades)",
+     "((fn [_q0] (select {from: Trades _c0: Sym where: (> Px _q0)})) (as 'F64 ((fn [_x] (if (> "
+     "(count _x) 1) (raise \"[21000] more than one row returned by a subquery used as an "
+     "expression\") (first _x))) (at (select {from: (select {from: Trades _a0: (avg Px)}) _c0: "
+     "_a0}) '_c0))))",
+     "Sym");
+  /* The same subquery twice is run once; one inside another stands by itself. */
+  ok("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades) OR qty + 1 IN (SELECT qty "
+     "FROM trades)",
+     "((fn [_q0] (select {from: Trades _c0: Sym where: (or (in Qty _q0) (in (+ Qty 1) _q0))})) "
+     "(at (select {from: Trades _c0: Qty}) '_c0))",
+     "Sym");
+  ok("SELECT sym FROM trades WHERE qty IN (SELECT qty FROM trades WHERE px IN (SELECT px FROM "
+     "trades))",
+     "((fn [_q0] (select {from: Trades _c0: Sym where: (in Qty _q0)})) (at ((fn [_q0] (select "
+     "{from: Trades _c0: Qty where: (in Px _q0)})) (at (select {from: Trades _c0: Px}) '_c0)) "
+     "'_c0))",
+     "Sym");
+  /* EXISTS that names a column of the query around it by one equality is
+   * that column IN the subquery; LIMIT 1 takes nothing from it. */
+  ok("SELECT sym FROM trades t WHERE NOT EXISTS (SELECT 1 FROM trades u WHERE u.qty = t.qty AND "
+     "u.ok LIMIT 1)",
+     "((fn [_q0] (select {from: Trades _c0: Sym where: (not (in Qty _q0))})) (at (select {from: "
+     "Trades _c0: Qty where: Ok}) '_c0))",
+     "Sym");
+  /* Text of rayforce's two kinds is compared as text. */
+  ok("SELECT sym FROM trades WHERE sym IN (SELECT 'a')",
+     "((fn [_q0] (select {from: Trades _c0: Sym where: (in (as 'STR Sym) _q0)})) (at (select "
+     "{from: (table [_] (list [0])) _c0: \"a\"}) '_c0))",
+     "Sym");
+  does("DELETE FROM trades WHERE qty IN (SELECT qty FROM trades WHERE ok)",
+       "((fn [_q0] (first (list (count (select {from: Trades where: (in Qty _q0)})) (delete "
+       "{from: 'Trades where: (in Qty _q0)})))) (at (select {from: Trades _c0: Qty where: "
+       "Ok}) '_c0))",
+       "DELETE");
+  describes("SELECT (SELECT max(px) FROM trades), (SELECT sym FROM trades WHERE qty = $1), "
+            "qty IN (SELECT qty FROM trades WHERE px > $2), EXISTS (SELECT 1 FROM trades) FROM "
+            "trades WHERE day > (SELECT min(day) FROM trades WHERE ts < $3)",
+            (int8_t[]){RAY_I64, RAY_F64, RAY_TIMESTAMP}, 3,
+            (int8_t[]){RAY_F64, RAY_SYM, RAY_BOOL, RAY_BOOL}, 4);
+  bad("SELECT sym FROM trades WHERE qty = (SELECT qty, px FROM trades)", "42601",
+      "subquery must return only one column");
+  bad("SELECT sym FROM trades WHERE qty IN (SELECT qty, px FROM trades)", "42601",
+      "subquery has too many columns");
+  bad("SELECT sym FROM trades WHERE (qty, px) IN (SELECT qty, px FROM trades)", "0A000",
+      "this subquery");
+  bad("SELECT sym FROM trades WHERE qty > ALL (SELECT qty FROM trades)", "0A000", "this subquery");
+  bad("SELECT sym FROM trades WHERE qty < ANY (SELECT qty FROM trades)", "0A000", "this subquery");
+  bad("SELECT sym FROM trades WHERE day IN (SELECT qty FROM trades)", "0A000",
+      "IN of a subquery of another type");
+  bad("SELECT sym FROM trades WHERE qty IN (WITH w AS (SELECT 1) SELECT * FROM w)", "0A000",
+      "WITH in a subquery");
+  bad("SELECT sym FROM trades WHERE qty IN (SELECT nope FROM trades)", "42703",
+      "column \"nope\" does not exist");
+  /* A column of the query around it, where it is no EXISTS by one equality. */
+  bad("SELECT sym, (SELECT max(u.px) FROM trades u WHERE u.sym = t.sym) FROM trades t", "42P01",
+      "in EXISTS alone, by one equality");
+  bad("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND "
+      "u.qty = t.qty)",
+      "42P01", "in EXISTS alone, by one equality");
+  bad("SELECT sym FROM trades t WHERE EXISTS (SELECT count(*) FROM trades u WHERE u.sym = t.sym)",
+      "42P01", "in EXISTS alone, by one equality");
+  bad("SELECT sym FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.qty > t.qty)",
+      "42P01", "in EXISTS alone, by one equality");
+  bad("SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT (SELECT "
+      "1)))))))))",
+      "54001", "nested too deep");
   /* UNION ALL: the rows of both, sorted and cut as one. */
   ok("SELECT sym, qty FROM trades WHERE ok UNION ALL SELECT sym, qty FROM trades "
      "ORDER BY qty DESC, 1 LIMIT 3",

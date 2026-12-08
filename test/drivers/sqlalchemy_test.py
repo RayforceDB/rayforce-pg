@@ -9,7 +9,7 @@ import datetime
 from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, String, and_, create_engine,
                         delete, func, inspect, or_, select, text, update)
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column
 
 engine = create_engine("postgresql+psycopg://", isolation_level="AUTOCOMMIT",
                        connect_args={"autocommit": True}, use_native_hstore=False)
@@ -56,11 +56,12 @@ with engine.connect() as c:
     c.execute(text("create table orders (id bigint, sym text, qty bigint, px float8, "
                    "day date, ts timestamp, ok bool)"))
 
-# The inspector: tables, not yet their columns.
+# The inspector: tables, not yet their columns, which it asks for with
+# subqueries of a kind not translated, over a table the catalog has not.
 same(sorted(inspect(engine).get_table_names()), ["Odd", "Trades", "orders"])
 same(inspect(engine).has_table("orders"), True)
 same(inspect(engine).has_table("nope"), False)
-refused("0A000", lambda: inspect(engine).get_columns("orders"))
+refused("42P01", lambda: inspect(engine).get_columns("orders"))
 
 with Session(engine) as s:
     s.add_all([Order(id=i, sym="S%d" % (i % 3), qty=i * 10, px=i + 0.5,
@@ -99,9 +100,17 @@ with Session(engine) as s:
     same(s.execute(update(Order).where(Order.sym == "S1").values(px=0.25)).rowcount, 2)
     same(s.execute(delete(Order).where(Order.id > 3)).rowcount, 1)
 
-    # A subquery in an expression is not translated yet.
-    refused("0A000", lambda: s.scalar(
-        select(func.count()).select_from(Order).where(select(Order.id).where(Order.id == 1).exists())))
+    # Subqueries in expressions: EXISTS, IN, and EXISTS that names the row around it.
+    same(s.scalar(select(func.count()).select_from(Order).where(
+        select(Order.id).where(Order.id == 1).exists())), 3)
+    same(s.scalars(select(Order.id).where(
+        Order.id.in_(select(Order.id).where(Order.qty > 10))).order_by(Order.id)).all(), [2, 3])
+    other = aliased(Order)
+    same(s.scalars(select(Order.id).where(
+        select(other.id).where(other.sym == Order.sym, other.qty > 10).exists()
+    ).order_by(Order.id)).all(), [2, 3])
+    same(s.scalar(select(func.count()).select_from(Order).where(
+        Order.qty > select(func.avg(Order.qty)).scalar_subquery())), 1)
 
 # Without autocommit SQLAlchemy opens a transaction, and is told there are none.
 plain = create_engine("postgresql+psycopg://", use_native_hstore=False)

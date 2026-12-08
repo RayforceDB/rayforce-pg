@@ -192,3 +192,54 @@ SELECT at, on_day + span FROM stamps WHERE k = 2
 DELETE FROM stamps WHERE at < now() - interval '1 day' AND at IS NOT NULL
 SELECT k FROM stamps ORDER BY k
 DROP TABLE stamps
+# Subqueries in expressions: IN, EXISTS, and one for its value.
+SELECT id, sym FROM trades WHERE sym IN (SELECT sym FROM syms) ORDER BY id
+SELECT id, sym FROM trades WHERE sym NOT IN (SELECT sym FROM syms) ORDER BY id
+SELECT id FROM trades WHERE qty IN (SELECT lot FROM syms WHERE lot > 10) ORDER BY id
+SELECT id FROM trades WHERE qty = ANY (SELECT lot FROM syms) ORDER BY id
+SELECT id FROM trades WHERE id IN (SELECT max(id) FROM trades GROUP BY sym) ORDER BY id
+SELECT id FROM trades WHERE sym IN (SELECT sym FROM syms WHERE lot IN (SELECT qty FROM trades)) ORDER BY id
+SELECT id FROM trades WHERE sym IN (SELECT sym FROM syms WHERE false) ORDER BY id
+SELECT id FROM trades WHERE day IN (SELECT day FROM trades WHERE ok) AND NOT ok ORDER BY id
+SELECT id FROM trades WHERE px IN (SELECT lot FROM syms) OR id IN (SELECT lot FROM syms) ORDER BY id
+SELECT id FROM trades WHERE qty > (SELECT avg(qty) FROM trades) ORDER BY id
+SELECT id, qty - (SELECT min(qty) FROM trades), (SELECT count(*) FROM syms) FROM trades ORDER BY id
+SELECT (SELECT max(px) FROM trades), (SELECT sym FROM trades WHERE id = 3), (SELECT name FROM syms WHERE lot = 7)
+SELECT id FROM trades WHERE px = (SELECT max(px) FROM trades WHERE sym = 'AAPL')
+SELECT id FROM trades WHERE ts > (SELECT min(ts) FROM trades WHERE ok) ORDER BY id
+SELECT id FROM trades WHERE sym = (SELECT sym FROM syms WHERE lot = 50) ORDER BY id
+SELECT id FROM trades WHERE qty = (SELECT lot FROM syms WHERE lot > 1000) ORDER BY id
+SELECT sym, count(*) FROM trades WHERE qty >= (SELECT avg(lot) FROM syms) GROUP BY sym HAVING count(*) >= (SELECT count(*) FROM syms WHERE lot = 7) ORDER BY sym
+SELECT id FROM trades WHERE EXISTS (SELECT 1 FROM syms WHERE lot = 7) ORDER BY id
+SELECT id FROM trades WHERE EXISTS (SELECT 1 FROM syms WHERE lot = 8) ORDER BY id
+SELECT id FROM trades WHERE NOT EXISTS (SELECT 1 FROM syms WHERE lot = 8) AND ok ORDER BY id
+SELECT EXISTS (SELECT 1 FROM trades WHERE qty > 300), EXISTS (SELECT 1 FROM trades WHERE qty > 3000)
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym) ORDER BY id
+SELECT id FROM trades t WHERE NOT EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym) ORDER BY id
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s WHERE t.sym = s.sym AND s.lot > 10 LIMIT 1) ORDER BY id
+SELECT name FROM syms s WHERE EXISTS (SELECT * FROM trades t WHERE t.sym = s.sym AND t.ok AND t.qty >= 100) ORDER BY name
+SELECT name FROM syms WHERE NOT EXISTS (SELECT 1 FROM trades WHERE trades.sym = syms.sym) ORDER BY name
+SELECT name FROM syms s WHERE EXISTS (SELECT 1 FROM trades t WHERE t.qty = s.lot) ORDER BY name
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM syms s JOIN syms r ON r.sym = s.sym WHERE s.sym = t.sym AND r.lot < 100) ORDER BY id
+SELECT id FROM trades t WHERE ok AND EXISTS (SELECT 1 FROM syms s WHERE s.sym = t.sym) OR qty = 7 ORDER BY id
+SELECT id, CASE WHEN sym IN (SELECT sym FROM syms) THEN 'known' ELSE 'new' END FROM trades ORDER BY id
+SELECT count(*) FROM big WHERE grp IN (SELECT lot FROM syms) AND id IN (SELECT id FROM big WHERE v > 150)
+SELECT count(*) FROM big b WHERE EXISTS (SELECT 1 FROM syms s WHERE s.lot = b.grp)
+SELECT k FROM edge WHERE i2 IN (SELECT i2 FROM edge) ORDER BY k
+SELECT k FROM edge e WHERE EXISTS (SELECT 1 FROM edge f WHERE f.i4 = e.i4) ORDER BY k
+SELECT k FROM edge e WHERE NOT EXISTS (SELECT 1 FROM edge f WHERE f.i4 = e.i4 AND f.k < 6) ORDER BY k
+SELECT k FROM edge WHERE s IN (SELECT s FROM edge WHERE k > 5) ORDER BY k
+SELECT k FROM edge WHERE d IN (SELECT day FROM trades) OR ts IN (SELECT ts FROM edge WHERE k = 3) ORDER BY k
+SELECT k FROM ids WHERE u IN (SELECT u FROM ids WHERE b) ORDER BY k
+SELECT k FROM ids WHERE b IN (SELECT ok FROM trades WHERE id = 2) ORDER BY k
+SELECT k FROM edge WHERE i2 IN (SELECT i8 FROM edge WHERE k < 4) AND f8 IN (SELECT i4 FROM edge) ORDER BY k
+SELECT k, (SELECT s FROM edge WHERE k = 99), (SELECT i8 FROM edge WHERE k = 99), (SELECT d FROM edge WHERE k = 99), (SELECT f8 FROM edge WHERE k = 99) FROM edge WHERE k = 1
+SELECT k FROM edge WHERE i4 NOT IN (SELECT i4 FROM edge WHERE k < 3) AND k < 6 ORDER BY k
+CREATE TABLE picks (k int, sym text)
+INSERT INTO picks VALUES (1, 'AAPL'), (2, 'IBM'), (3, 'NONE')
+UPDATE picks SET k = k + 10 WHERE sym IN (SELECT sym FROM trades WHERE qty > 50)
+SELECT k, sym FROM picks ORDER BY k
+DELETE FROM picks WHERE NOT EXISTS (SELECT 1 FROM trades WHERE trades.sym = picks.sym)
+DELETE FROM picks WHERE k > (SELECT min(k) FROM picks)
+SELECT k, sym FROM picks ORDER BY k
+DROP TABLE picks

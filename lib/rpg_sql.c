@@ -100,7 +100,23 @@ typedef struct {
   outs_t outs;
 } cte_t;
 
+/* The subqueries the expressions of one query hold. A select makes of a
+ * quoted name a column, and has its own names for everything in sight, so
+ * a subquery is not written where it stands: it is run once, before the
+ * query, and given to it under a name, _q0, _q1, ... */
+typedef struct {
+  char **texts; /* what each name stands for, in Rayfall */
+  int n;
+} subs_t;
+
+/* The type of the one column of a subquery found so far. */
+typedef struct {
+  const void *stmt;
+  int8_t type;
+} subtype_t;
+
 enum {
+  MAX_SUBQUERIES = 8, /* one inside another */
   MAX_DEPTH = 400, /* of an expression inside another */
   MAX_RUN = 3000,  /* tokens of a statement between two commas */
 };
@@ -117,6 +133,10 @@ typedef struct {
   int depth;   /* expressions being read, one inside another */
   bool describe; /* parameters are allowed, and stand for no value */
   group_t *grp;
+  subs_t *subs;        /* of the query being read */
+  subtype_t **subtypes; /* of the statement, and how many */
+  int *nsubtypes;
+  int sublevel; /* subqueries being read, one inside another */
   rpg_buf_t out;
   rpg_sql_t *res;
   bool failed;
@@ -495,6 +515,7 @@ static bool is_regtype(const PgQuery__TypeName *tn);
 static bool is_regproc(const PgQuery__TypeCast *c);
 static bool query_empty(const tr_t *t, const PgQuery__SelectStmt *s);
 static bool reads(tr_t *t, bool catalog);
+static int8_t sub_type(tr_t *t, const PgQuery__SelectStmt *s);
 
 /* The rayforce type a PostgreSQL type name stands for, 0 when none does. */
 static int8_t type_named(const PgQuery__TypeName *tn) {
@@ -727,10 +748,15 @@ static int8_t type_of(tr_t *t, const PgQuery__Node *n) {
     return type_of(t, n->collate_clause->arg);
   case PG_QUERY__NODE__NODE_A_INDIRECTION:
     return RAY_STR;
-  case PG_QUERY__NODE__NODE_SUB_LINK:
-    return n->sub_link->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK
-               ? RAY_STR
-               : RAY_BOOL;
+  case PG_QUERY__NODE__NODE_SUB_LINK: {
+    const PgQuery__SubLink *l = n->sub_link;
+    if (l->sub_link_type != PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK)
+      return RAY_BOOL;
+    if (l->subselect->node_case != PG_QUERY__NODE__NODE_SELECT_STMT ||
+        query_empty(t, l->subselect->select_stmt))
+      return RAY_STR;
+    return sub_type(t, l->subselect->select_stmt);
+  }
   case PG_QUERY__NODE__NODE_COALESCE_EXPR: {
     int8_t ty = 0;
     for (size_t i = 0; i < n->coalesce_expr->n_args; i++)
@@ -2088,6 +2114,7 @@ static char *expr_text(tr_t *t, const PgQuery__Node *n, bool outer) {
   if (!outer)
     probe.grp = NULL;
   tr_expr(&probe, n, 0);
+  t->ctes = probe.ctes; /* a subquery in it may have moved them */
   rpg_put_bytes(&probe.out, "", 1);
   free(scratch.error);
   free(scratch.ptypes); /* a parameter in it was noted there */
@@ -2109,6 +2136,7 @@ static char *side_text(tr_t *t, const PgQuery__Node *n, int lo, int hi) {
   probe.nsrcs = hi - lo;
   probe.grp = NULL;
   tr_expr(&probe, n, RAY_BOOL);
+  t->ctes = probe.ctes;
   rpg_put_bytes(&probe.out, "", 1);
   free(scratch.error);
   /* The text is used as it is, so a parameter in it is one of the
@@ -2191,6 +2219,7 @@ static void tr_agg(tr_t *t, const PgQuery__FuncCall *f, const char *name) {
 }
 
 static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint);
+static void tr_sublink(tr_t *t, const PgQuery__SubLink *l);
 
 /* An expression is followed down on the stack, so only so far. */
 static void tr_expr(tr_t *t, const PgQuery__Node *n, int8_t hint) {
@@ -2401,9 +2430,12 @@ static void tr_expr_at(tr_t *t, const PgQuery__Node *n, int8_t hint) {
     /* A subquery over an always empty table: it has no value, holds for
      * no row. Any other would have to be run for each row. */
     const PgQuery__SubLink *l = n->sub_link;
-    if (l->subselect->node_case != PG_QUERY__NODE__NODE_SELECT_STMT ||
-        !query_empty(t, l->subselect->select_stmt) || !reads(t, true))
-      unsupported(t, "a subquery in an expression");
+    if (l->subselect->node_case != PG_QUERY__NODE__NODE_SELECT_STMT)
+      unsupported(t, "this subquery");
+    else if (!query_empty(t, l->subselect->select_stmt))
+      tr_sublink(t, l);
+    else if (!reads(t, true))
+      ;
     else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK && hint == RAY_BOOL)
       emit(t, "false"); /* where a condition stands, NULL holds for no row */
     else if (l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK)
@@ -3559,6 +3591,286 @@ static void tr_query(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o) {
   t->grp = grp;
 }
 
+static void subs_free(subs_t *subs) {
+  free_strings(subs->texts, subs->n);
+  memset(subs, 0, sizeof *subs);
+}
+
+/* `body`, which names the subqueries of `subs`, as Rayfall that runs them
+ * first: ((fn [_q0 _q1] body) text0 text1). */
+static void emit_with_subs(tr_t *t, const char *body, const subs_t *subs) {
+  char name[16];
+  if (subs->n == 0) {
+    emit(t, body);
+    return;
+  }
+  emit(t, "((fn [");
+  for (int i = 0; i < subs->n; i++) {
+    snprintf(name, sizeof name, i ? " _q%d" : "_q%d", i);
+    emit(t, name);
+  }
+  EMIT(t, "] ", body, ")");
+  for (int i = 0; i < subs->n; i++)
+    EMIT(t, " ", subs->texts[i]);
+  emit(t, ")");
+}
+
+/* The name `text`, which is taken, is run under: one it has already if
+ * the same was asked for before. */
+static void emit_sub(tr_t *t, char *text) {
+  subs_t *subs = t->subs;
+  char name[16];
+  int i = 0;
+  while (text != NULL && i < subs->n && strcmp(subs->texts[i], text) != 0)
+    i++;
+  if (text == NULL || (i == subs->n && !push(&subs->texts, &subs->n, text))) {
+    free(text);
+    fail(t, RPG_OOM, "out of memory");
+    return;
+  }
+  if (subs->texts[i] != text)
+    free(text);
+  snprintf(name, sizeof name, "_q%d", i);
+  emit(t, name);
+}
+
+/* A subquery of an expression as Rayfall, owned, its outputs in `o`: with
+ * its own subqueries run first, so that it stands by itself. It sees no
+ * column of the query around it. NULL when it does not translate: then
+ * with `why` nothing is reported, and why not is there, to be freed. */
+static char *sub_text(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o, char state[6],
+                      char **why) {
+  subs_t own = {0};
+  tr_t in = *t;
+  in.out = (rpg_buf_t){0};
+  in.subs = &own;
+  in.sublevel++;
+  if (in.sublevel > MAX_SUBQUERIES)
+    fail(&in, "54001", "subqueries are nested too deep");
+  else if (s->with_clause != NULL)
+    unsupported(&in, "WITH in a subquery of an expression");
+  else
+    tr_query(&in, s, o);
+  rpg_put_bytes(&in.out, "", 1);
+  t->ctes = in.ctes;
+  t->ids = in.ids;
+  t->ntables = in.ntables;
+  char *text = NULL;
+  if (in.out.oom && !in.failed)
+    fail(&in, RPG_OOM, "out of memory");
+  if (!in.failed) {
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    emit_with_subs(t, (char *)in.out.data, &own);
+    rpg_put_bytes(&t->out, "", 1);
+    rpg_buf_t done = swap_out(t, saved);
+    if (done.oom) {
+      rpg_buf_free(&done);
+      fail(&in, RPG_OOM, "out of memory");
+    } else {
+      text = (char *)done.data;
+    }
+  }
+  rpg_buf_free(&in.out);
+  subs_free(&own);
+  if (in.failed && why != NULL) {
+    /* the failure is the caller's to weigh: another reading may do */
+    memcpy(state, t->res->sqlstate, 6);
+    *why = t->res->error;
+    t->res->error = NULL;
+    memset(t->res->sqlstate, 0, 6);
+  } else if (in.failed) {
+    t->failed = true;
+  }
+  return text;
+}
+
+/* The type of the one column of a subquery, 0 when it is not known. */
+static int8_t sub_type(tr_t *t, const PgQuery__SelectStmt *s) {
+  for (int i = 0; i < *t->nsubtypes; i++)
+    if ((*t->subtypes)[i].stmt == s)
+      return (*t->subtypes)[i].type;
+  rpg_sql_t scratch = {.catalog = t->res->catalog};
+  tr_t probe = *t;
+  probe.res = &scratch;
+  probe.failed = false;
+  outs_t o = {0};
+  char state[6], *why = NULL;
+  char *text = sub_text(&probe, s, &o, state, &why);
+  t->ctes = probe.ctes;
+  int8_t type = text != NULL && o.n == 1 ? o.types[0] : 0;
+  free(text);
+  free(why);
+  free(scratch.error);
+  free(scratch.ptypes);
+  outs_free(&o);
+  subtype_t *known = realloc(*t->subtypes, ((size_t)*t->nsubtypes + 1) * sizeof *known);
+  if (known != NULL) {
+    known[*t->nsubtypes] = (subtype_t){s, type};
+    *t->subtypes = known;
+    ++*t->nsubtypes;
+  }
+  return type;
+}
+
+/* EXISTS (SELECT ... FROM b WHERE b.k = a.k AND ...), which names a column
+ * of the query around it: where one equality alone does, and nothing is
+ * grouped or cut, it is a.k IN (SELECT b.k FROM b WHERE ...). That
+ * subquery as Rayfall, owned, with *outer the column it is asked of; NULL
+ * when the subquery is not such a one. */
+static char *decorrelate(tr_t *t, const PgQuery__SelectStmt *s, outs_t *o,
+                         const PgQuery__Node **outer) {
+  const PgQuery__Node *w = s->where_clause;
+  if (w == NULL || s->n_group_clause > 0 || s->having_clause != NULL ||
+      s->op != PG_QUERY__SET_OPERATION__SETOP_NONE || s->n_values_lists > 0 ||
+      s->limit_offset != NULL || s->n_distinct_clause > 0)
+    return NULL;
+  /* LIMIT 1, which some write here, takes nothing from whether there is a row */
+  if (s->limit_count != NULL &&
+      (s->limit_count->node_case != PG_QUERY__NODE__NODE_A_CONST ||
+       s->limit_count->a_const->val_case != PG_QUERY__A__CONST__VAL_IVAL ||
+       s->limit_count->a_const->ival->ival < 1))
+    return NULL;
+  for (size_t i = 0; i < s->n_target_list; i++)
+    if (s->target_list[i]->node_case != PG_QUERY__NODE__NODE_RES_TARGET ||
+        s->target_list[i]->res_target->val == NULL ||
+        agg_name(s->target_list[i]->res_target->val) != NULL)
+      return NULL; /* an aggregate is a row whatever it counts */
+  bool all = w->node_case == PG_QUERY__NODE__NODE_BOOL_EXPR &&
+             w->bool_expr->boolop == PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR;
+  size_t n = all ? w->bool_expr->n_args : 1;
+  PgQuery__Node **args = all ? w->bool_expr->args : (PgQuery__Node **)&s->where_clause;
+  PgQuery__Node **rest = malloc(n * sizeof *rest);
+  char *text = NULL;
+  for (size_t i = 0; rest != NULL && text == NULL && i < n && !t->failed; i++) {
+    const PgQuery__AExpr *e = args[i]->node_case == PG_QUERY__NODE__NODE_A_EXPR ? args[i]->a_expr : NULL;
+    if (e == NULL || e->kind != PG_QUERY__A__EXPR__KIND__AEXPR_OP || e->lexpr == NULL ||
+        e->rexpr == NULL || op_name(e) == NULL || strcmp(op_name(e), "=") != 0)
+      continue;
+    size_t left = 0;
+    for (size_t k = 0; k < n; k++)
+      if (k != i)
+        rest[left++] = args[k];
+    for (int side = 0; side < 2 && text == NULL && !t->failed; side++) {
+      PgQuery__Node *inner = side ? e->rexpr : e->lexpr, *out = side ? e->lexpr : e->rexpr;
+      if (uncast(out)->node_case != PG_QUERY__NODE__NODE_COLUMN_REF)
+        continue;
+      PgQuery__ResTarget target = PG_QUERY__RES_TARGET__INIT;
+      PgQuery__Node target_node = PG_QUERY__NODE__INIT, where_node = PG_QUERY__NODE__INIT;
+      PgQuery__Node *targets[1] = {&target_node};
+      PgQuery__BoolExpr others = PG_QUERY__BOOL_EXPR__INIT;
+      PgQuery__SelectStmt c = *s;
+      target.val = inner;
+      target_node.node_case = PG_QUERY__NODE__NODE_RES_TARGET;
+      target_node.res_target = &target;
+      others.boolop = PG_QUERY__BOOL_EXPR_TYPE__AND_EXPR;
+      others.args = rest;
+      others.n_args = left;
+      where_node.node_case = PG_QUERY__NODE__NODE_BOOL_EXPR;
+      where_node.bool_expr = &others;
+      c.target_list = targets;
+      c.n_target_list = 1;
+      c.where_clause = left == 0 ? NULL : left == 1 ? rest[0] : &where_node;
+      c.limit_count = NULL;
+      c.n_sort_clause = 0;
+      char state[6], *why = NULL;
+      outs_free(o);
+      text = sub_text(t, &c, o, state, &why);
+      free(why);
+      *outer = out;
+    }
+  }
+  free(rest);
+  return text;
+}
+
+/* What is being written, ended, as the subquery it is: its name stands in
+ * its place in `saved`, which is written on. */
+static void end_sub(tr_t *t, rpg_buf_t saved) {
+  rpg_put_bytes(&t->out, "", 1);
+  rpg_buf_t sub = swap_out(t, saved);
+  if (sub.oom || t->failed) {
+    rpg_buf_free(&sub);
+    if (!t->failed)
+      fail(t, RPG_OOM, "out of memory");
+    return;
+  }
+  emit_sub(t, (char *)sub.data);
+}
+
+/* A subquery in an expression: x IN (SELECT ...), EXISTS (SELECT ...), and
+ * (SELECT ...) for its one value. */
+static void tr_sublink(tr_t *t, const PgQuery__SubLink *l) {
+  const PgQuery__SelectStmt *s = l->subselect->select_stmt;
+  bool exists = l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXISTS_SUBLINK;
+  bool scalar = l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__EXPR_SUBLINK;
+  bool in = l->sub_link_type == PG_QUERY__SUB_LINK_TYPE__ANY_SUBLINK &&
+            (l->n_oper_name == 0 || (l->n_oper_name == 1 && string_of(l->oper_name[0]) != NULL &&
+                                     strcmp(string_of(l->oper_name[0]), "=") == 0));
+  const PgQuery__Node *x = in ? l->testexpr : NULL;
+  if ((!exists && !scalar && !in) ||
+      (in && (x == NULL || x->node_case == PG_QUERY__NODE__NODE_ROW_EXPR))) {
+    unsupported(t, "this subquery");
+    return;
+  }
+  outs_t o = {0};
+  char state[6] = "", *why = NULL;
+  char *text = sub_text(t, s, &o, state, &why);
+  /* a name it does not know may be a column of the query around it */
+  bool named = why != NULL && (strcmp(state, RPG_NO_COLUMN) == 0 ||
+                               strncmp(why, "missing FROM-clause entry", 25) == 0);
+  if (text == NULL && named && exists && (text = decorrelate(t, s, &o, &x)) != NULL) {
+    exists = false;
+    in = true;
+  }
+  if (text == NULL && why != NULL && !t->failed)
+    fail(t, state,
+         named ? "%s; a subquery sees a column of the query around it in EXISTS alone, by "
+                 "one equality"
+               : "%s",
+         why);
+  free(why);
+  if (text == NULL || t->failed) {
+    free(text);
+    outs_free(&o);
+    return;
+  }
+  int8_t type = o.n >= 1 ? o.types[0] : 0;
+  if (!exists && o.n != 1) {
+    fail(t, RPG_SYNTAX, in ? "subquery has too many columns" : "subquery must return only one column");
+  } else if (exists) {
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    EMIT(t, "(> (count ", text, ") 0)");
+    end_sub(t, saved);
+  } else if (scalar) {
+    /* of no rows it is NULL, which is given the type the column has */
+    const char *sym = type_symbol(type);
+    rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+    EMIT(t, sym ? "(as " : "", sym ? sym : "", sym ? " " : "",
+         "((fn [_x] (if (> (count _x) 1) (raise \"[21000] more than one row returned by a "
+         "subquery used as an expression\") (first _x))) (at ",
+         text, " '_c0))", sym ? ")" : "");
+    end_sub(t, saved);
+  } else {
+    /* text is compared as text, whichever of rayforce's two kinds it is */
+    int8_t xt = type_of(t, x);
+    bool as_text = is_text(xt) && is_text(type) && xt != type;
+    if (xt != 0 && type != 0 && xt != type && !as_text && !(is_number(xt) && is_number(type))) {
+      unsupported(t, "IN of a subquery of another type");
+    } else {
+      emit(t, as_text && xt != RAY_STR ? "(in (as 'STR " : "(in ");
+      tr_expr(t, x, type);
+      emit(t, as_text && xt != RAY_STR ? ") " : " ");
+      rpg_buf_t saved = swap_out(t, (rpg_buf_t){0});
+      EMIT(t, as_text && type != RAY_STR ? "(as 'STR (at " : "(at ", text, " '_c0)",
+           as_text && type != RAY_STR ? ")" : "");
+      end_sub(t, saved);
+      emit(t, ")");
+    }
+  }
+  free(text);
+  outs_free(&o);
+}
+
 static void tr_select(tr_t *t, const PgQuery__SelectStmt *s, rpg_sql_t *stmt) {
   outs_t o = {0};
   tr_query(t, s, &o);
@@ -4261,7 +4573,11 @@ void rpg_sql_parsed_free(rpg_parsed_t *p) {
 static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *schema,
                          rpg_sql_t *out, bool describe) {
   memset(out, 0, sizeof *out);
-  tr_t t = {.schema = schema, .res = out, .describe = describe};
+  subs_t subs = {0};
+  subtype_t *subtypes = NULL;
+  int nsubtypes = 0;
+  tr_t t = {.schema = schema, .res = out, .describe = describe, .subs = &subs,
+            .subtypes = &subtypes, .nsubtypes = &nsubtypes};
   const PgQuery__ParseResult *tree = p->tree;
 
   if (at < (int)tree->n_stmts) {
@@ -4326,6 +4642,13 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
       unsupported(&t, node_name(stmt));
     }
     rpg_put_bytes(&t.out, "", 1);
+    if (subs.n > 0 && !t.failed && !t.out.oom) {
+      /* the subqueries of its expressions are run before the statement */
+      rpg_buf_t body = swap_out(&t, (rpg_buf_t){0});
+      emit_with_subs(&t, (char *)body.data, &subs);
+      rpg_put_bytes(&t.out, "", 1);
+      rpg_buf_free(&body);
+    }
     if (t.out.oom)
       fail(&t, RPG_OOM, "out of memory");
     if (!t.failed) {
@@ -4339,6 +4662,8 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
   rpg_buf_free(&t.out);
   scope_free(&t);
   free(t.ctes);
+  subs_free(&subs);
+  free(subtypes);
   return !t.failed;
 }
 

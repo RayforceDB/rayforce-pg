@@ -56,6 +56,15 @@ SELECT k, at > now() - interval '1 minute', on_day = current_date, span * 3 FROM
 INSERT INTO seen (k) VALUES (now());
 INSERT INTO seen (k, at) VALUES (3, now()) RETURNING k;
 DROP TABLE seen;
+SELECT id, sym FROM trades WHERE sym IN (SELECT sym FROM trades WHERE qty > 150) ORDER BY id;
+SELECT id FROM trades WHERE qty NOT IN (SELECT qty FROM trades WHERE ok) ORDER BY id;
+SELECT id, qty > (SELECT avg(qty) FROM trades), (SELECT max(day) FROM trades WHERE id = 99) FROM trades ORDER BY id;
+SELECT id FROM trades t WHERE EXISTS (SELECT 1 FROM trades u WHERE u.sym = t.sym AND u.id > 2 LIMIT 1) ORDER BY id;
+SELECT EXISTS (SELECT 1 FROM trades WHERE id = 99), (SELECT count(*) FROM trades) + 1;
+SELECT sym, count(*) FROM trades WHERE id IN (SELECT id FROM trades WHERE id IN (SELECT id FROM trades WHERE ok)) GROUP BY sym ORDER BY sym;
+SELECT id FROM trades WHERE qty = (SELECT qty FROM trades);
+SELECT id FROM trades WHERE qty IN (SELECT qty, id FROM trades);
+SELECT id, (SELECT max(u.qty) FROM trades u WHERE u.sym = t.sym) FROM trades t;
 SELECT interval '1 month';
 SELECT interval 'soon';
 SELECT extract(year FROM localtime);
