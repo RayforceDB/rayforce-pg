@@ -678,6 +678,10 @@ int main(void) {
             "AND day > $3 AND sym LIKE $4 GROUP BY sym, qty, px, day, ok LIMIT $5",
             (int8_t[]){RAY_I64, RAY_SYM, RAY_DATE, RAY_STR, RAY_I64}, 5,
             (int8_t[]){RAY_SYM, RAY_I64, RAY_F64, RAY_DATE, RAY_BOOL, RAY_I64}, 6);
+  /* A parameter in what an outer join asks of one side is the statement's. */
+  describes("SELECT a.sym FROM trades a LEFT JOIN trades b ON a.qty = b.qty AND b.px > $1 "
+            "WHERE a.qty > $2",
+            (int8_t[]){RAY_F64, RAY_I64}, 2, (int8_t[]){RAY_SYM}, 1);
   describes("SELECT $1::int4, $2, $2::date FROM trades WHERE qty IN ($3, 5)",
             (int8_t[]){RAY_I32, RAY_DATE, RAY_I64}, 3,
             (int8_t[]){RAY_I32, 0, RAY_DATE}, 3);

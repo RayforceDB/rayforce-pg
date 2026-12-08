@@ -1709,8 +1709,26 @@ static char *side_text(tr_t *t, const PgQuery__Node *n, int lo, int hi) {
   tr_expr(&probe, n, RAY_BOOL);
   rpg_put_bytes(&probe.out, "", 1);
   free(scratch.error);
-  free(scratch.ptypes); /* a parameter in it was noted there */
+  /* The text is used as it is, so a parameter in it is one of the
+   * statement's: noted there, with the type found for it here. */
+  rpg_sql_t *r = t->res;
+  if (!probe.failed && scratch.nparams > r->nparams) {
+    int8_t *types = realloc(r->ptypes, (size_t)scratch.nparams * sizeof *types);
+    if (types == NULL) {
+      probe.out.oom = true;
+    } else {
+      memset(types + r->nparams, 0, (size_t)(scratch.nparams - r->nparams));
+      r->ptypes = types;
+      r->nparams = scratch.nparams;
+    }
+  }
+  for (int i = 0; !probe.failed && !probe.out.oom && i < scratch.nparams; i++)
+    if (r->ptypes[i] == 0)
+      r->ptypes[i] = scratch.ptypes[i];
+  free(scratch.ptypes);
   if (probe.failed || probe.out.oom) {
+    if (!probe.failed)
+      fail(t, RPG_OOM, "out of memory");
     rpg_buf_free(&probe.out);
     return NULL;
   }
