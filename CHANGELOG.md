@@ -4,6 +4,15 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+### Notes
+
+- **CI shows what the tests cover.** The `coverage` job puts a table of
+  the lines, functions and branches run in each file on the page of its
+  run, and in one comment on the pull request, which each push rewrites.
+- **`make drivers` asks for the JDBC driver again when it is refused.**
+  It asked Maven Central once, and a `429` from there failed the tests of
+  a change that had nothing to do with it.
+
 ## **`0.2.0`**
 
 What an independent review found: first what lost rows or stopped the
