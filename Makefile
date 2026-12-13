@@ -122,7 +122,7 @@ JDBC_JAR ?= deps/postgresql-$(JDBC_VERSION).jar
 
 deps/postgresql-$(JDBC_VERSION).jar:
 	mkdir -p deps
-	curl -fsSL -o $@ https://repo1.maven.org/maven2/org/postgresql/postgresql/$(JDBC_VERSION)/postgresql-$(JDBC_VERSION).jar
+	curl -fsSL --retry 5 -o $@ https://repo1.maven.org/maven2/org/postgresql/postgresql/$(JDBC_VERSION)/postgresql-$(JDBC_VERSION).jar
 
 drivers: build/rayforce-pg $(CORE)/rayforce $(JDBC_JAR)
 	JDBC_JAR=$(JDBC_JAR) ./test/drivers.sh $(CORE)/rayforce build/rayforce-pg
