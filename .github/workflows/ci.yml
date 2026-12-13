@@ -70,6 +70,10 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
+    # To write the comment below; the token can do nothing else.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
 
@@ -89,3 +93,33 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "psycopg[binary]" sqlalchemy django
           make coverage PG_BIN=$(pg_config --bindir) PYTHON="$RUNNER_TEMP/venv/bin/python" DRIVERS="psycopg sqlalchemy django jdbc node-pg prisma npgsql pgx"
+
+      # The table goes to the page of the run and, for a pull request from a
+      # branch of this repository, into one comment that each push rewrites.
+      # It is told even when the coverage is too low, and not at all when
+      # the tests stopped before there was a report.
+      - name: Tell what the tests cover
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          [ -f build/cov/report.txt ] || exit 0
+          {
+            echo "### What the tests cover"
+            echo
+            echo "| File | Lines | Functions | Branches |"
+            echo "| --- | ---: | ---: | ---: |"
+            awk '$1 ~ /\.c$/ { printf "| `%s` | %s | %s | %s |\n", $1, $10, $7, $13 }
+                 $1 == "TOTAL" { printf "| **All** | **%s** | **%s** | **%s** |\n", $10, $7, $13 }' build/cov/report.txt
+            echo
+            echo "Of \`lib/\` and \`server/\`, at $COMMIT."
+          } > build/cov/summary.md
+          cat build/cov/summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PR" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            gh pr comment "$PR" --edit-last --create-if-none --body-file build/cov/summary.md ||
+              echo "::warning::the coverage could not be written on the pull request"
+          fi

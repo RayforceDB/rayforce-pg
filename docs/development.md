@@ -273,6 +273,10 @@ removes `build/`, builds everything with clang's instrumentation, runs
 `build/cov/report.txt`. The target fails when less than `COVERAGE_MIN`
 percent of the lines were run; the default is 90.
 
+In CI the job shows the lines, functions and branches run in each file
+as a table on the page of its run. On a pull request from a branch of
+this repository the same table is one comment, which each push rewrites.
+
 `LLVM_BIN` names the directory of `llvm-profdata` and `llvm-cov` when
 they are not on `PATH`; on macOS those of Xcode are found.
 
@@ -309,7 +313,7 @@ pull request to either, and by hand.
 | --- | --- | --- |
 | `test` | Linux and macOS, each as built (`-O2`) and under the address and undefined-behaviour sanitizers | `make test`, `e2e`, `diff` and `drivers`, with every driver named in `DRIVERS` |
 | `fuzz` | Linux | `make fuzz FUZZ_SECONDS=120` |
-| `coverage` | Linux | `make coverage` |
+| `coverage` | Linux | `make coverage`, and its table on the run and on the pull request |
 
 ## Commits
 
