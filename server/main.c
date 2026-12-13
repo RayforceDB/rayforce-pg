@@ -57,7 +57,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define RPG_VERSION "0.1.2"
+#define RPG_VERSION "0.2.0"
 #define MAX_CLIENTS 256 /* the core serves at most 256 IPC connections */
 /* Of them, as many may be yet to log in: one more, and the one that has
  * waited longest is let go. Those logged in are not theirs to crowd out. */

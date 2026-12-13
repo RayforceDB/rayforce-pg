@@ -4,6 +4,8 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+## **`0.2.0`**
+
 What an independent review found: first what lost rows or stopped the
 service, then answers that were wrong, then limits on what one client
 may take from the others.
@@ -181,6 +183,9 @@ may take from the others.
   has no row is `false`.
 - **`make e2e` sends the service random batches of protocol messages**
   (`test/protocol_fuzz.py`), which is how the crash above was found.
+
+2026-12-13 | **[🔗 GitHub](https://github.com/RayforceDB/rayforce-pg/releases/tag/v0.2.0)**
+
 
 ## **`0.1.2`**
 

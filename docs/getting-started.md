@@ -150,7 +150,7 @@ listened on, is told on standard error and exits with status 1.
 
 ```
 $ build/rayforce-pg -V
-rayforce-pg 0.1.2
+rayforce-pg 0.2.0
 ```
 
 To be reached from another machine the service must be told to listen on
