@@ -1,5 +1,7 @@
 # rayforce-pg
 
+[![tests](https://github.com/RayforceDB/rayforce-pg/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/RayforceDB/rayforce-pg/actions/workflows/ci.yml?query=branch%3Adev)
+
 PostgreSQL wire protocol for [RayforceDB](https://github.com/RayforceDB/rayforce).
 
 RayforceDB is a columnar engine. It has its own query language, Rayfall, and
