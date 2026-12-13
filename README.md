@@ -2,45 +2,68 @@
 
 PostgreSQL wire protocol for [RayforceDB](https://github.com/RayforceDB/rayforce).
 
-RayforceDB is a columnar engine with a language of its own, Rayfall, and no
-SQL. rayforce-pg stands in front of a rayforce server and answers PostgreSQL
-clients: `psql`, drivers, and tools that speak through them. It is for
-reading and writing the tables of rayforce with what already talks to
-PostgreSQL; it is not a PostgreSQL, and says so where it differs.
+RayforceDB is a columnar engine. It has its own query language, Rayfall, and
+no SQL. rayforce-pg sits in front of a rayforce server and lets PostgreSQL
+clients talk to it: `psql`, drivers, ORMs and BI tools. It translates their
+SQL to Rayfall and sends the results back in the PostgreSQL format.
+
+It is not a PostgreSQL. Where it behaves differently, this page and the
+[documentation](docs/README.md) say so.
 
 There are two parts:
 
-- a C17 library, `lib/`: the protocol's messages, the values of each type
-  in text and binary, SQL translated to Rayfall, and the tables of
-  `pg_catalog` and `information_schema`;
-- a service, `rayforce-pg`, that listens for PostgreSQL clients and talks
-  to a rayforce server over its IPC.
+- **A C17 library** in `lib/`: the protocol messages, the text and binary
+  form of each type, the SQL-to-Rayfall translator, and the `pg_catalog` and
+  `information_schema` tables.
+- **A service**, `rayforce-pg`: it accepts PostgreSQL clients and talks to a
+  rayforce server over rayforce's IPC.
 
-This is a preview, 0.1. It is fit for reading tables and for simple writes,
-a statement at a time: `psql`, drivers and ORMs in autocommit, a BI tool
-that sends SQL. Its main limits:
+## Status
 
-- There are no transactions. `BEGIN`, `COMMIT` and `ROLLBACK` are errors,
-  and a client must be in autocommit.
-- There is one thread: a statement being run holds every other client until
-  it ends.
-- A CancelRequest is not acted on: a statement that has begun runs to its
-  end.
+This is a preview, version 0.1. It is good for reading tables and for simple
+writes, one statement at a time.
 
-[Connecting](#connecting) has the setting each tested client needs;
-[What does not work yet](#what-does-not-work-yet) has the rest.
+The three limits to know first:
 
-The [documentation](docs/README.md) explains each of these at length, with
-examples; the [changelog](CHANGELOG.md) tells what each version changed.
+- **No transactions.** `BEGIN`, `COMMIT` and `ROLLBACK` are errors. Clients
+  must run in autocommit.
+- **One thread.** While one statement runs, every other client waits.
+- **No cancel.** A CancelRequest is ignored. A statement that has started
+  runs to the end, unless the `-s` time limit stops it.
+
+The full list is in [What does not work yet](#what-does-not-work-yet).
+
+More to read:
+
+- [Documentation](docs/README.md): every topic below in detail, with examples.
+- [Changelog](CHANGELOG.md): what changed in each version.
 
 ## Run
 
-Needs a C17 compiler, `make`, `git` and OpenSSL. Linux and macOS.
+You need a C17 compiler, `make`, `git` and OpenSSL, on Linux or macOS.
+
+Build the service and a rayforce server to try it with:
 
 ```sh
-make rayforce-pg deps/rayforce/rayforce            # the service, and a rayforce server to try it with
-deps/rayforce/rayforce --port 127.0.0.1:7701 -u secret   # the rayforce server, password "secret"
-build/rayforce-pg -l 5433 7701                     # in another terminal: PostgreSQL clients on 127.0.0.1:5433
+make rayforce-pg deps/rayforce/rayforce
+```
+
+Start the rayforce server with the password `secret`:
+
+```sh
+deps/rayforce/rayforce --port 127.0.0.1:7701 -u secret
+```
+
+In a second terminal, start the service. PostgreSQL clients connect to port
+5433:
+
+```sh
+build/rayforce-pg -l 5433 7701
+```
+
+In a third terminal, connect:
+
+```sh
 psql "host=127.0.0.1 port=5433 user=me password=secret"
 ```
 
@@ -51,6 +74,8 @@ SELECT sym, sum(qty), avg(px) FROM trades GROUP BY sym ORDER BY sym;
 \d trades
 ```
 
+### Options
+
 ```
 usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY [-r]] [-t SECONDS] [-s SECONDS]
                    [-i SECONDS] [-m MEGABYTES] [HOST:]PORT
@@ -59,130 +84,172 @@ usage: rayforce-pg [-l [HOST:]PORT] [-c CERT -k KEY [-r]] [-t SECONDS] [-s SECON
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `-l [HOST:]PORT` | where to listen for PostgreSQL clients | `127.0.0.1:5432` |
-| `-c CERT -k KEY` | offer TLS with this certificate chain and key (PEM); TLS 1.2 at least | no TLS |
-| `-r` | refuse a client that does not use TLS | TLS is offered, not required |
-| `-t SECONDS` | how long a client has to log in | `60` |
-| `-s SECONDS` | how long a statement may take | `0`: any time |
-| `-i SECONDS` | how long a client may send and take nothing | `0`: any time |
-| `-m MEGABYTES` | the largest message taken from a client, 1 to 256 | `256` |
-| `-V` | tell the version and leave | |
-| `[HOST:]PORT` | the rayforce server | host `127.0.0.1` |
+| `-l [HOST:]PORT` | address to listen on for PostgreSQL clients | `127.0.0.1:5432` |
+| `-c CERT -k KEY` | offer TLS with this certificate chain and key (PEM). TLS 1.2 or newer | no TLS |
+| `-r` | refuse clients that do not use TLS | TLS is offered but not required |
+| `-t SECONDS` | time a client has to log in | `60` |
+| `-s SECONDS` | time limit for one statement | `0`: no limit |
+| `-i SECONDS` | time a client may stay idle | `0`: no limit |
+| `-m MEGABYTES` | largest message accepted from a client, 1 to 256 | `256` |
+| `-V` | print the version and exit | |
+| `[HOST:]PORT` | address of the rayforce server | host `127.0.0.1` |
 
-Each client gets its own IPC connection to rayforce, opened with the
-client's user name and password: it is rayforce that checks them, and a
-rayforce started with no password asks for none. The password is asked for
-in the clear; with `-c` and `-k` a client can have TLS (`sslmode=require`),
-without them it travels as it is. The database name is not looked at.
+### How it behaves
 
-Every global table of the rayforce server is a table of the schema
-`public`. A name written without quotes matches a table or column of any
-case when exactly one does; a column of a result is named as the table has
-it, so an alias is the name to count on. The service reports itself as
-PostgreSQL 17.0, and its time zone as UTC.
+- **Login.** Each client gets its own IPC connection to rayforce, opened
+  with the client's user name and password. rayforce checks them. If
+  rayforce was started without a password, none is asked for.
+- **Passwords and TLS.** The password is sent as plain text. Start the
+  service with `-c` and `-k` so clients can use TLS (`sslmode=require`).
+  Without TLS the password travels unencrypted.
+- **Database name.** It is ignored.
+- **Tables.** Every global table of the rayforce server appears in the
+  schema `public`.
+- **Names.** An unquoted name matches a table or column in any letter case,
+  as long as exactly one matches. Result columns are named as the table
+  spells them, so use an alias when your code depends on the name.
+- **Identity.** The service reports itself as PostgreSQL 17.0 with the time
+  zone UTC.
 
 ## Connecting
 
-Each of these is tested in CI, but Metabase, whose statements are replayed.
-The settings are those of the tests in `test/drivers/`.
+All of these are tested in CI. Metabase is the exception: its statements
+are recorded and replayed. The settings come from the tests in
+`test/drivers/`.
 
-| Client | What it needs |
+| Client | Settings it needs |
 | --- | --- |
-| `psql` 15 to 19 | nothing |
+| `psql` 15 to 19 | none |
 | psycopg 3 | `autocommit=True` |
 | SQLAlchemy 2, over psycopg 3 | `isolation_level="AUTOCOMMIT"`, `connect_args={"autocommit": True}` and `use_native_hstore=False` |
-| Django, over psycopg 3 | autocommit, which is its default; `USE_TZ = False`, `TIME_ZONE = "UTC"`, `"DISABLE_SERVER_SIDE_CURSORS": True`; models with `managed = False`, and no migrations |
-| pgjdbc 42.7 | nothing: it is in autocommit by default |
-| pgx 5 | nothing |
-| node-postgres 8 | nothing |
-| Prisma 6 | models written by hand in `schema.prisma`, and no migrations |
+| Django, over psycopg 3 | autocommit (the default), `USE_TZ = False`, `TIME_ZONE = "UTC"`, `"DISABLE_SERVER_SIDE_CURSORS": True`, models with `managed = False`, no migrations |
+| pgjdbc 42.7 | none (autocommit is its default) |
+| pgx 5 | none |
+| node-postgres 8 | none |
+| Prisma 6 | models written by hand in `schema.prisma`, no migrations |
 | Npgsql 9 | `Server Compatibility Mode=NoTypeLoading` |
-| Metabase 0.65 | nothing to connect; see below for what it cannot do |
+| Metabase 0.65 | none to connect. See [Clients and tools](#clients-and-tools) for what it cannot do |
 
-An ORM works over tables made by plain DDL: what it would create by itself
-has keys and `NOT NULL`, which are refused, and a migration runs in a
-transaction.
+**ORMs.** Create the tables yourself with plain `CREATE TABLE`. Tables an
+ORM creates have keys and `NOT NULL`, which are refused, and migrations run
+inside a transaction.
 
-Without `-c` and `-k` the service declines TLS. A client that then goes on
-in the clear connects, as libpq and pgjdbc do by default
-(`sslmode=prefer`); one that insists on TLS does not. The driver tests of
-pgx, node-postgres, Prisma and Npgsql run with `sslmode=disable` (Npgsql:
-`SSL Mode=Disable`). With a certificate, `psql` is tested with
-`sslmode=verify-ca`.
+**TLS.** Without `-c` and `-k` the service declines TLS:
+
+- A client that falls back to plain text connects. libpq and pgjdbc do this
+  by default (`sslmode=prefer`).
+- A client that insists on TLS does not connect.
+- The driver tests for pgx, node-postgres, Prisma and Npgsql use
+  `sslmode=disable` (Npgsql: `SSL Mode=Disable`).
+- With a certificate, `psql` is tested with `sslmode=verify-ca`.
+
+[docs/clients.md](docs/clients.md) has a working snippet for each client.
 
 ## What works
 
-Each of these is run by a test.
+Every item here is covered by a test.
 
-- Simple and extended protocol: several statements in one query, prepared
-  statements, parameters and results in text or binary, rows fetched a few
-  at a time.
-- `SELECT` with `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `DISTINCT`,
-  `LIMIT` and `OFFSET`, either without the other; `count`, `sum`, `avg`,
-  `min`, `max` and `count(DISTINCT x)`.
-- `JOIN`, `LEFT`, `RIGHT` and `FULL JOIN` on an equality of columns, and two
-  tables in `FROM` joined by `WHERE`; a subquery in `FROM`; `WITH`;
-  `IN (SELECT ...)`, `EXISTS (SELECT ...)` and a subquery for its value;
-  `UNION ALL` of columns of the same types, sorted and cut as one.
-- Comparison and arithmetic, `%`, `||`, `AND`, `OR`, `NOT`, `LIKE`, `ILIKE`,
-  `IN (...)`, `= ANY (ARRAY[...])`, `BETWEEN`, `IS NULL`, `IS TRUE`, `CASE`,
-  `CAST`, `coalesce`, `nullif`.
-- `~` and `!~` with a pattern of literal text, `.` and `.*`, anchored by `^`
-  and `$` or not; or several such apart by `|`, as `'^A|OG$'` and
-  `'^(a|b)$'`.
-- `upper`, `lower`, `trim`, `substr`, `replace`, `octet_length`, `abs`,
-  `floor`, `ceil`, `round`, `sqrt`; `format()` of text, with `%s` and `%%`.
-- `now()`, `current_date`, `current_timestamp`; `interval '1 day'` added
-  to and taken from a timestamp, a date and a time; `date_trunc`,
-  `extract`, `date_part`, `to_timestamp`. The clock is UTC, and an
-  interval of months or years is refused.
-- `CREATE TABLE` of columns and their types, with `IF NOT EXISTS`; `DROP
-  TABLE`, with `IF EXISTS`; `INSERT ... VALUES` of constants and
-  parameters; `UPDATE`; `DELETE`.
-- `RETURNING` on each of the three: an `INSERT` returns the rows as it wrote
-  them, an `UPDATE` as they are after it, a `DELETE` as they were.
-- `SHOW`, `current_setting()`, `DEALLOCATE`; a `SET` or `RESET` that
-  changes nothing: of `application_name`, of a setting to the value it has,
-  of an isolation level, any.
+### Protocol
+
+- Simple and extended query protocol.
+- Several statements in one query.
+- Prepared statements.
+- Parameters and results in text or binary.
+- Fetching rows a few at a time.
+
+### Queries
+
+| Area | Supported |
+| --- | --- |
+| Clauses | `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `DISTINCT`, `LIMIT`, `OFFSET` |
+| Aggregates | `count`, `sum`, `avg`, `min`, `max`, `count(DISTINCT x)` |
+| Joins | `JOIN`, `LEFT`, `RIGHT` and `FULL JOIN` on columns that are equal; two tables in `FROM` joined in `WHERE` |
+| Subqueries | in `FROM`; `WITH`; `IN (SELECT ...)`; `EXISTS (SELECT ...)`; a subquery used as a single value |
+| Set operations | `UNION ALL`, sorted and limited as one result. Columns must have the same type, except that numbers (`integer`, `bigint`, `double precision`) are widened to match |
+| Operators | comparison, arithmetic, `%`, `\|\|`, `AND`, `OR`, `NOT`, `BETWEEN`, `IS NULL`, `IS TRUE`, `CASE`, `CAST`, `coalesce`, `nullif` |
+| Lists | `IN (...)`, `= ANY (ARRAY[...])`, and `= ANY($1)` with an array parameter, which is how psycopg, pgx and node-postgres send a list |
+| Patterns | `LIKE`, `ILIKE`, `~`, `!~`. See the rules below |
+| Text functions | `upper`, `lower`, `trim`, `substr`, `replace`, `octet_length`, `format()` with `%s` and `%%` |
+| Number functions | `abs`, `floor`, `ceil`, `round`, `sqrt` |
+| Dates and times | `now()`, `current_date`, `current_timestamp`, `date_trunc`, `extract`, `date_part`, `to_timestamp`; adding an interval to, or subtracting it from, a timestamp, a date or a time |
+
+Pattern rules:
+
+- A `LIKE` or `ILIKE` pattern can be a constant, a parameter, or constants
+  and parameters joined with `||`, such as `'%' || $1 || '%'`.
+- A `~` or `!~` pattern can be a constant or a parameter. It can contain
+  literal text, `.`, `.*`, the anchors `^` and `$`, and alternatives
+  separated by `|`, such as `'^A|OG$'` or `'^(a|b)$'`.
+
+Date and time rules:
+
+- The clock is UTC.
+- The clock is read once per statement, so every `now()` in a statement
+  returns the same instant.
+- Intervals of months or years are refused. Weeks and smaller units work.
+
+### Writes
+
+- `CREATE TABLE` with columns and their types, and `IF NOT EXISTS`.
+- `DROP TABLE`, and `IF EXISTS`.
+- `INSERT ... VALUES` with constants and parameters.
+- `UPDATE` and `DELETE`.
+- `RETURNING` on all three. `INSERT` returns the rows as written, `UPDATE`
+  the rows after the change, `DELETE` the rows as they were.
+
+### Session
+
+- `SHOW`, `current_setting()`, `DEALLOCATE`.
+- `SET` and `RESET` are accepted when they change nothing: for
+  `application_name`, for a setting that already has that value, and for
+  any isolation level.
 - `version()`, `current_database()`, `current_schema()`, `CURRENT_CATALOG`
-  and `CURRENT_SCHEMA`: the database is `rayforce`, the schema `public`.
-  `current_user`, `session_user`, `user` and `current_role` are
-  `rayforce`, the one role, whoever has logged in.
-  `has_table_privilege()` and its kin are true, for nothing is withheld
-  from one who has connected; `obj_description()` and `col_description()`
-  are NULL, for nothing has a comment.
-- The catalog: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_type`,
-  `pg_am`, `pg_database`, `pg_roles`, `pg_tables`, `pg_settings`, and
-  `tables`, `columns` and `schemata` of `information_schema`. Some twenty
-  more are there and always empty, for what rayforce has none of:
-  constraints, indexes, triggers, views and the like.
-- `psql`: `\d`, `\dt`, `\dn`, `\l`, `\d table`, `\df`, and `\d+`, `\dt+`
-  and `\d+ table`, as `psql` 15 to 19 each send them; `\du` as 16 to 19
-  do. What they send is kept in `test/psql/` and replayed.
-- Drivers: psycopg 3, pgjdbc, pgx, node-postgres and Npgsql, each with
-  parameters, prepared statements and the types below; the pools of
-  node-postgres and Npgsql. Of pgjdbc's metadata: `getTables`,
-  `getColumns`, `getSchemas`, `getCatalogs`, `getTableTypes`,
-  `getTypeInfo`, and the lists of keys and indexes, which are empty.
-- ORMs: SQLAlchemy, Django and Prisma read, filter, group, insert, update
-  and delete objects one at a time; Prisma's `create`, `update` and
-  `delete` read the row back by `RETURNING`; a queryset inside a filter,
-  `Exists(OuterRef(...))` and `.exists()` are subqueries, and answered.
-  Refused: SQLAlchemy's `create_all` and its inspector's `get_columns`;
-  Django's `bulk_create`,
-  `atomic()` and the `delete()` of a queryset; Prisma's `createMany`,
-  `updateMany` and a `$transaction` of more than one query.
-- Metabase connects, lists the tables and runs SQL. It reads the columns of
-  a table inside `BEGIN READ ONLY`, which is an error, so it learns of
-  none and its query builder has none to offer. What it sends is kept in
-  `test/clients/` and replayed, the statements of that transaction outside
-  one.
-- DBeaver: what its PostgreSQL plugin asks to connect and to show the
-  databases, schemas, tables, columns, types and roles is answered. The
-  statements are put together from the plugin (DBeaver 26.3) and replayed;
-  the application itself has not been tried.
+  and `CURRENT_SCHEMA`. The database is `rayforce` and the schema is
+  `public`.
+- `current_user`, `session_user`, `user` and `current_role` are always
+  `rayforce`, whoever logged in. There is one role.
+- `has_table_privilege()` and similar functions return true: a connected
+  client can do everything.
+- `obj_description()` and `col_description()` return NULL: there are no
+  comments.
 
-Types:
+### Catalog
+
+- Tables with rows: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_type`,
+  `pg_am`, `pg_database`, `pg_roles`, `pg_tables`, `pg_settings`, and
+  `tables`, `columns` and `schemata` in `information_schema`.
+- About twenty more tables exist and are always empty. They cover things
+  rayforce does not have: constraints, indexes, triggers, views and so on.
+
+Details are in [docs/catalog.md](docs/catalog.md).
+
+### Clients and tools
+
+| Client | What works |
+| --- | --- |
+| `psql` | `\d`, `\dt`, `\dn`, `\l`, `\d table`, `\df`, `\d+`, `\dt+` and `\d+ table` for versions 15 to 19; `\du` for 16 to 19 |
+| psycopg 3, pgjdbc, pgx, node-postgres, Npgsql | parameters, prepared statements and all the types below; the connection pools of node-postgres and Npgsql |
+| pgjdbc metadata | `getTables`, `getColumns`, `getSchemas`, `getCatalogs`, `getTableTypes`, `getTypeInfo`; the lists of keys and indexes are empty |
+| SQLAlchemy, Django, Prisma | read, filter, group, insert, update and delete, one object at a time; subqueries such as a queryset inside a filter, `Exists(OuterRef(...))` and `.exists()` |
+| Metabase | connects, lists tables, runs SQL |
+| DBeaver | the statements its PostgreSQL plugin sends to connect and to list databases, schemas, tables, columns, types and roles |
+
+Known gaps:
+
+- **SQLAlchemy:** `create_all` and the inspector's `get_columns` are refused.
+- **Django:** `bulk_create`, `atomic()` and `delete()` on a queryset are
+  refused.
+- **Prisma:** `createMany`, `updateMany` and a `$transaction` of more than
+  one query are refused. `create`, `update` and `delete` work, and read the
+  row back with `RETURNING`.
+- **Metabase:** the query builder shows no columns. Metabase reads a
+  table's columns inside `BEGIN READ ONLY`, which is an error here.
+- **DBeaver:** the application itself has not been tried. The statements
+  were taken from the plugin's source (DBeaver 26.3) and are replayed.
+
+The recorded statements are in `test/psql/` and `test/clients/`.
+
+### Types
 
 | rayforce | PostgreSQL |
 | --- | --- |
@@ -196,141 +263,226 @@ Types:
 | `DATE` | `date` |
 | `TIME` | `time` |
 | `TIMESTAMP` | `timestamp` |
-| `TIMESPAN` | `interval`, of weeks down to microseconds: one of months or years is refused |
+| `TIMESPAN` | `interval`, from weeks down to microseconds. Months and years are refused |
 | `GUID` | `uuid` |
 
-A column of any other type is shown in the catalog as `unknown`; to select
-it is an error, and so is an `INSERT` into its table.
+A column of any other type shows in the catalog as `unknown`. Selecting it
+is an error, and so is an `INSERT` into its table.
 
-An error from rayforce carries the SQLSTATE nearest its code: `type` is
-`42804`, `domain` `22023`, `name` `42704`, `nyi` `0A000`; a code with no
-near one is `XX000`.
+### Errors
+
+An error from rayforce is reported with the closest SQLSTATE:
+
+| rayforce error | SQLSTATE |
+| --- | --- |
+| `type` | `42804` |
+| `domain` | `22023` |
+| `name` | `42704` |
+| `nyi` | `0A000` |
+| anything else | `XX000` |
 
 ## What does not work yet
 
 SQL is parsed by PostgreSQL's own parser, so every statement PostgreSQL
-accepts is read; what rayforce-pg cannot run is refused with SQLSTATE
-`0A000`, naming the construct.
+accepts is understood. A statement rayforce-pg cannot run is refused with
+SQLSTATE `0A000` and a message that names the unsupported part.
 
-- There are no transactions: `BEGIN`, `COMMIT` and `ROLLBACK` are errors. A
-  driver that opens a transaction by itself must be set to autocommit; see
-  [Connecting](#connecting).
+### Transactions
+
+- `BEGIN`, `COMMIT` and `ROLLBACK` are errors.
+- A driver that opens transactions on its own must be set to autocommit.
+  See [Connecting](#connecting).
+
+### Queries
+
 - No window functions.
-- A subquery in an expression may name a column of the query around it
-  only as equal to one of its own, in its `WHERE`, and not in a grouped
-  query's columns, `UPDATE` or `DELETE`. `NOT IN` takes a NULL of the
-  subquery for a value like another.
-- No `UNION` but `UNION ALL`, no `INTERSECT` or `EXCEPT`, no `CROSS JOIN`,
-  `NATURAL JOIN` or `JOIN ... USING`, no `WITH RECURSIVE`, `LATERAL`,
-  `DISTINCT ON` or `FOR UPDATE`. A join needs an equality between columns
-  of its sides, and an outer join no other condition between them. `FROM`
-  takes two items at most; more are joined with `JOIN`.
-- A statement reads the catalog or the tables of rayforce, not both.
-- `ORDER BY` takes what is in the select list, a column of the table when
-  the query is neither grouped nor `DISTINCT`, and a group key or an
-  aggregate of a grouped one; any other expression is refused. So are
-  `NULLS FIRST` and `NULLS LAST` where they change the order.
+- No `UNION` (only `UNION ALL`), `INTERSECT` or `EXCEPT`.
+- No `CROSS JOIN`, `NATURAL JOIN` or `JOIN ... USING`.
+- No `WITH RECURSIVE`, `LATERAL`, `DISTINCT ON` or `FOR UPDATE`.
+- A join needs a condition that two columns, one from each side, are
+  equal. An outer join can have no other condition.
+- `FROM` lists at most two tables. Use `JOIN` for more.
+- One statement reads either the catalog or rayforce's tables, not both.
+- A subquery inside an expression can refer to a column of the outer query
+  in one way only: in its `WHERE`, as equal to one of its own columns. This
+  is not allowed in the columns of a grouped query, in `UPDATE` or in
+  `DELETE`.
+- `NOT IN` with a subquery treats a NULL from the subquery as an ordinary
+  value.
+
+### ORDER BY
+
+`ORDER BY` accepts:
+
+- anything in the select list;
+- a column of the table, when the query has no `GROUP BY` and no
+  `DISTINCT`;
+- a group key or an aggregate, when the query is grouped.
+
+Other expressions are refused. `NULLS FIRST` and `NULLS LAST` are refused
+when they would change the order.
+
+### Writes
+
 - No `INSERT ... SELECT`, `ON CONFLICT`, `UPDATE ... FROM` or
-  `DELETE ... USING`. `INSERT` takes constants and the time it is, not
-  other expressions, and returns columns, not expressions; an `UPDATE` with `RETURNING` may not
-  set a column its `WHERE` names.
-- `CREATE TABLE` takes no constraint, default, or temporary table, and
-  names of ASCII letters, digits and `_` alone, in `public`, and not a
-  name rayforce holds for something else (`count`, `type`); nothing but a
-  table is created or dropped.
-- No `COPY`, no `LISTEN` and `NOTIFY`, no `SET` that would change
-  something.
-- Functions other than those above are refused, `length()` among them.
-  `substr` takes a constant to start from, and a count. `format()` takes
-  `%s` alone, of text.
-- `LIKE` and `~` take a pattern that is a constant or a parameter. There is
-  no `~*`, and a regular expression has no brackets, classes or
-  repetition but `.*`.
-- One process, one thread: a statement being run holds every client until
-  it ends, and a CancelRequest is not acted on. `-s` gives a statement a
-  time it may take: when it is up rayforce is told to stop, and the client
-  is let go (SQLSTATE `57014`) to connect anew. At most 256 clients at
-  once; one more is told there are too many (SQLSTATE `53300`). Of them 64
-  may be yet to log in: one more, and the one that has waited longest is
-  let go. Each
-  client takes two file descriptors, so 256 of them need `ulimit -n` over
-  the 256 that macOS gives by default.
-- The service keeps a whole result in memory while it sends it: a million
-  rows of four columns take some 100 MB.
-- An expression nested more than 400 deep, of more than 3000 tokens with
-  no comma between them, of brackets more than 200 deep or of more than
-  200 `UNION`s is refused with SQLSTATE `54001`; a result or a table of
-  more than 1600 columns with `54011`.
+  `DELETE ... USING`.
+- `INSERT` takes constants, parameters and the current time, not other
+  expressions.
+- `INSERT ... RETURNING` returns columns, not expressions.
+- `UPDATE ... RETURNING` cannot set a column that its `WHERE` uses.
+- `CREATE TABLE` takes no constraints, no defaults and no temporary
+  tables.
+- Table and column names are ASCII letters, digits and `_`, in the schema
+  `public`. Names rayforce uses itself, such as `count` and `type`, are
+  refused.
+- Only tables can be created or dropped.
+- In a table with a column named `max`, `min`, `if`, `or`, `and`, `not`,
+  `abs`, `as` or `raise`, a computed value that must be range-checked is
+  refused, for example `SET v = v + 1` on an `integer` column. Constants
+  that fit are accepted.
+
+### Functions and patterns
+
+- Functions not listed under [What works](#what-works) are refused,
+  including `length()`.
+- `substr` needs a constant start position and a count.
+- `format()` supports only `%s`, with text.
+- No `~*`.
+- A regular expression cannot contain brackets, character classes or
+  repetition other than `.*`.
+- `timestamp(p)` with fewer than six digits and `time(p)` with fewer than
+  three are refused.
+
+### Other statements
+
+- No `COPY`.
+- No `LISTEN` or `NOTIFY`.
+- No `SET` that would change a setting.
+
+### The service
+
+- **One process, one thread.** A running statement blocks every client
+  until it ends. CancelRequest is ignored.
+- **Statement time limit.** With `-s`, a statement that runs too long is
+  stopped: rayforce is told to stop, and the client is disconnected with
+  SQLSTATE `57014` and must reconnect. A catalog statement is stopped with
+  the same SQLSTATE, and its client stays connected.
+- **Clients.** At most 256 at once. The next one is refused with SQLSTATE
+  `53300`.
+- **Logins.** At most 64 clients can be in the middle of logging in. When
+  one more arrives, the one that has waited longest is disconnected.
+- **File descriptors.** Each client uses two. For 256 clients, raise
+  `ulimit -n` above the macOS default of 256.
+- **Memory.** A whole result is held in memory while it is sent. A million
+  rows of four columns take about 100 MB.
+
+### Statement size
+
+| Limit | SQLSTATE |
+| --- | --- |
+| an expression nested more than 400 deep | `54001` |
+| more than 3000 tokens with no comma between them | `54001` |
+| brackets nested more than 200 deep | `54001` |
+| more than 200 `UNION`s in one statement | `54001` |
+| a result or a table with more than 1600 columns | `54011` |
 
 ## Where it differs from PostgreSQL
 
-Where an answer differs from PostgreSQL's, by rayforce's nature and not by
-mistake; `test/diff/divergent.sql` has a statement for each:
+These answers differ from PostgreSQL's because of how rayforce works, not
+by mistake. `test/diff/divergent.sql` has a statement for each, and
+[docs/differences.md](docs/differences.md) shows both answers side by side.
 
-- NULL is a value like another: it equals itself, is less than any other,
-  sorts first and is counted by `count(x)`. So `v IN (10, NULL)` finds the
-  rows where `v` is NULL, `NOT (v > 0)` holds for them, and `NULL || 'x'`
-  is `x`. `sum()` of no rows, or of
-  NULLs alone, is 0.
-- An empty string is NULL. `bool` has no NULL: an `INSERT` that gives a
-  `bool` column a NULL, or leaves the column out, is refused, and a `bool`
-  of the side of an outer join that has no row is `false`.
-- Text is counted and compared in bytes: `substr` and the `_` of `LIKE`
-  count bytes, not characters.
-- The uuid of all zeros is a uuid's NULL: NULL is stored as it, and that
-  uuid is refused as a constant (SQLSTATE `22003`), as the least value of
-  each integer type is.
-- Integers do not overflow into an error: sums of `int2` and `int4` are an
-  `int8`, `int8` runs into NULL. The least value of each integer type is its
-  NULL, and is refused as a constant.
+### NULL
+
+- NULL is an ordinary value. It equals itself, is less than every other
+  value, sorts first, and is counted by `count(x)`.
+- So `v IN (10, NULL)` finds the rows where `v` is NULL, `NOT (v > 0)` is
+  true for them, and `NULL || 'x'` is `x`.
+- `sum()` of no rows, or of only NULLs, is 0.
+- An empty string is NULL.
+- `bool` has no NULL. An `INSERT` that gives a `bool` column NULL, or
+  leaves the column out, is refused. In an outer join, a `bool` from the
+  side with no matching row is `false`.
+- The all-zero uuid is the NULL of `uuid`. It is refused as a constant
+  (SQLSTATE `22003`).
+- The smallest value of each integer type is that type's NULL. It is
+  refused as a constant too.
+
+### Numbers
+
+- Integer overflow is not an error. Sums of `int2` and `int4` are `int8`.
+  An `int8` that overflows becomes NULL.
 - Division by zero is NULL.
-- A number with a decimal point is `float8`: there is no `numeric`. Made
-  whole by a cast, or by the column it is inserted into, one half goes to
-  the even neighbour: 2.5 is 2, where PostgreSQL's `numeric` gives 3.
-- `time` is kept to the millisecond, `timestamp` between the years 1708 and
-  2292, `date` from the year 1; a constant outside these is refused.
+- A number with a decimal point is `float8`. There is no `numeric`.
+- Rounding to a whole number sends a half to the nearest even number: 2.5
+  becomes 2, where PostgreSQL's `numeric` gives 3. This applies to a cast
+  and to an insert into an integer column.
 - `NaN` and `Infinity` are refused.
-- `upper()` and `lower()` change the letters of ASCII alone.
+
+### Text
+
+- Text is counted and compared in bytes. `substr` and the `_` in `LIKE`
+  count bytes, not characters.
+- `upper()` and `lower()` change only ASCII letters.
+
+### Dates and times
+
+- `time` is kept to the millisecond.
+- `timestamp` covers the years 1708 to 2292.
+- `date` starts at year 1.
+- A constant outside these ranges is refused. A computed value is not
+  checked: a timestamp moved past its range wraps around to the other end
+  without an error.
 
 ## Build and test
 
-The first build fetches and builds the pinned dependencies into `deps/`:
-rayforce `v3.5.0` and libpg_query `17-6.2.5`. `RAYFORCE_LOCAL_PATH=/path/to/core make
-deps` uses a local checkout of rayforce in place of the pinned one.
+The first build downloads and builds the pinned dependencies into `deps/`:
+rayforce `v3.5.0` and libpg_query `17-6.2.5`.
+
+To use a local checkout of rayforce instead of the pinned one:
+
+```sh
+RAYFORCE_LOCAL_PATH=/path/to/core make deps
+```
 
 | Target | What it does | Needs |
 | --- | --- | --- |
 | `make rayforce-pg` | builds the service into `build/` | OpenSSL |
-| `make test` | unit tests of the library | |
-| `make e2e` | `psql`, and clients written by hand, against the service | `psql`, `python3`, `openssl` |
-| `make diff` | the same statements against a PostgreSQL; `PG_BIN` is its bin directory | `initdb`, `postgres`, `psql` |
-| `make drivers` | the drivers and ORMs against the service; `PYTHON` is the python to use | `python3` with psycopg, sqlalchemy and django, `java`, `curl`, `go`, `node` and `npm`, `dotnet` |
-| `make fuzz` | the message reader and the translator under libFuzzer, `FUZZ_SECONDS` each (60) | `FUZZ_CC`, a clang that has it |
-| `make coverage` | all of the above but fuzz, counting the lines they run; fails under `COVERAGE_MIN` percent (90) | `clang`, `llvm-profdata`, `llvm-cov` |
+| `make test` | runs the library's unit tests | |
+| `make e2e` | runs `psql` and hand-written clients against the service | `psql`, `python3`, `openssl` |
+| `make diff` | runs the same statements against a real PostgreSQL. `PG_BIN` is its bin directory | `initdb`, `postgres`, `psql` |
+| `make drivers` | runs the drivers and ORMs against the service. `PYTHON` is the python to use | `python3` with psycopg, sqlalchemy and django, `java`, `curl`, `go`, `node` and `npm`, `dotnet` |
+| `make fuzz` | fuzzes the message reader and the translator with libFuzzer, `FUZZ_SECONDS` each (default 60) | `FUZZ_CC`, a clang with libFuzzer |
+| `make coverage` | runs everything above except fuzz and measures line coverage. Fails below `COVERAGE_MIN` percent (default 90) | `clang`, `llvm-profdata`, `llvm-cov` |
 | `make clean` | removes `build/` | |
 | `make distclean` | removes `build/` and `deps/` | |
 
-`make drivers` skips a driver that is not installed, unless `DRIVERS` names
-it. `make coverage` removes `build/` first.
+Notes:
 
-CI runs `test`, `e2e`, `diff` and `drivers` on Linux and macOS, each as
-built and under the address and undefined-behaviour sanitizers, then `fuzz`
-and `coverage` on Linux.
+- `make drivers` skips a driver that is not installed, unless `DRIVERS`
+  names it.
+- `make coverage` removes `build/` first.
+- CI runs `test`, `e2e`, `diff` and `drivers` on Linux and macOS, as a
+  normal build and under the address and undefined-behaviour sanitizers.
+  It then runs `fuzz` and `coverage` on Linux.
+
+[docs/development.md](docs/development.md) explains the test suites and how
+to add to them.
 
 ## Layout
 
-| Path | What is there |
+| Path | Contents |
 | --- | --- |
-| `lib/rpg_wire` | the protocol's messages, read and written |
-| `lib/rpg_types` | values of each type in text and binary, and the SQLSTATE of an error |
-| `lib/rpg_sql` | SQL to Rayfall, on libpg_query |
-| `lib/rpg_catalog` | the tables of `pg_catalog` and `information_schema` |
+| `lib/rpg_wire` | reading and writing the protocol messages |
+| `lib/rpg_types` | the text and binary form of each type, and the SQLSTATE of an error |
+| `lib/rpg_sql` | SQL to Rayfall, built on libpg_query |
+| `lib/rpg_catalog` | the `pg_catalog` and `information_schema` tables |
 | `server/main.c` | the service |
-| `test/` | unit tests, and the scripts behind each `make` target |
+| `test/` | unit tests and the scripts behind each `make` target |
 | `test/diff/` | statements that answer as PostgreSQL does, and those known not to |
 | `test/drivers/` | the driver tests |
-| `test/psql/` | what each version of `psql` asks of the catalog |
-| `test/clients/` | what other clients ask to begin with: Metabase, DBeaver |
+| `test/psql/` | what each version of `psql` asks the catalog |
+| `test/clients/` | what other clients send when they connect: Metabase, DBeaver |
 | `test/fuzz/` | the fuzzing targets |
 
 ## License
