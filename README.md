@@ -20,7 +20,7 @@ There are two parts:
 
 ## Status
 
-This is a preview, version 0.1. It is good for reading tables and for simple
+This is a preview, version 0.2. It is good for reading tables and for simple
 writes, one statement at a time.
 
 The three limits to know first:
