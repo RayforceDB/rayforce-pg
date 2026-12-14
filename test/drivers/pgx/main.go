@@ -122,5 +122,30 @@ func main() {
 	same(n, int64(4))
 	check(conn.Ping(ctx))
 
+	// A transaction. What is written is there at once, so a rollback after
+	// a write is an error: pgx then closes the connection, and another
+	// finds the row.
+	tx, err := conn.Begin(ctx)
+	check(err)
+	check(tx.QueryRow(ctx, "SELECT count(*) FROM trades").Scan(&n))
+	same(n, int64(4))
+	_, err = tx.Exec(ctx, "CREATE TABLE pgxtx (a int)")
+	check(err)
+	check(tx.Commit(ctx))
+	tx, err = conn.Begin(ctx)
+	check(err)
+	_, err = tx.Exec(ctx, "INSERT INTO pgxtx VALUES ($1)", int32(1))
+	check(err)
+	err = tx.Rollback(ctx)
+	same(errors.As(err, &pgErr) && pgErr.Code == "0A000", true)
+	same(conn.IsClosed(), true)
+	again, err := pgx.Connect(ctx, "")
+	check(err)
+	defer again.Close(ctx)
+	check(again.QueryRow(ctx, "SELECT count(*) FROM pgxtx").Scan(&n))
+	same(n, int64(1))
+	_, err = again.Exec(ctx, "DROP TABLE pgxtx")
+	check(err)
+
 	fmt.Fprintln(os.Stderr, "pgx: done")
 }

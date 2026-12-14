@@ -1,9 +1,8 @@
 """SQLAlchemy 2 over psycopg 3 against rayforce-pg: Core, the ORM, the inspector.
 
-There are no transactions, so the driver is set to autocommit, and the
-engine is kept from the two things it does in a transaction of its own
-when it first connects: the isolation level is named, and hstore is not
-looked up."""
+The engine is in autocommit, and is kept from looking up hstore when it
+first connects, which it does in a savepoint; at the end one without
+autocommit is tried as well."""
 import datetime
 
 from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, String, and_, create_engine,
@@ -128,9 +127,35 @@ with Session(engine) as s:
             other.sym == Order.sym, other.qty > 10).scalar_subquery(),
     ).order_by(Order.id)).all(), [(1, 10, 0), (2, 999, 1), (3, 30, 1)])
 
-# Without autocommit SQLAlchemy opens a transaction, and is told there are none.
+# Without autocommit SQLAlchemy opens a transaction for each connection: it
+# is answered, and what a session writes is there when it commits.
 plain = create_engine("postgresql+psycopg://", use_native_hstore=False)
-refused("0A000", lambda: plain.connect())
+with plain.connect() as c:
+    same(c.execute(select(func.count()).select_from(Order)).scalar(), 3)
+    c.execute(update(Order).where(Order.id == 1).values(qty=11))
+    c.commit()
+with plain.begin() as c:
+    c.execute(update(Order).where(Order.id == 1).values(qty=12))
+with Session(plain) as s:
+    same(s.get(Order, 1).qty, 12)
+    s.get(Order, 1).qty = 10
+    s.commit()
+    same(s.scalars(select(Order.qty).where(Order.id == 1)).one(), 10)
+
+
+# What a session has written is not undone: its rollback says so.
+def undone():
+    with Session(plain) as s:
+        s.get(Order, 1).qty = 13
+        s.flush()
+        s.rollback()
+
+
+refused("0A000", undone)
+with plain.begin() as c:
+    c.execute(update(Order).where(Order.id == 1).values(qty=10))
+# The lookup of hstore is in a savepoint, and there are none.
+refused("0A000", lambda: create_engine("postgresql+psycopg://").connect())
 
 Base.metadata.drop_all(engine)
 same(inspect(engine).has_table("orders"), False)

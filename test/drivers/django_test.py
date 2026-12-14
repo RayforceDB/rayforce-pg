@@ -1,9 +1,8 @@
 """Django's ORM over psycopg 3 against rayforce-pg.
 
-Django runs in autocommit unless told otherwise, which is what rayforce-pg
-needs. TIME_ZONE is UTC, the zone the service names, so that Django does
+Django runs in autocommit unless told otherwise. TIME_ZONE is UTC, the zone the service names, so that Django does
 not try to set another; a table is made by plain DDL and its model is
-unmanaged, for migrations write keys and run in transactions."""
+unmanaged, for migrations write keys."""
 import datetime
 import os
 
@@ -56,9 +55,16 @@ def order(i):
                  ts=datetime.datetime(2026, 1, i, 9, 30), ok=i % 2 == 0)
 
 
-def in_a_transaction():
+def nested():
     with transaction.atomic():
-        Order.objects.count()
+        with transaction.atomic():
+            Order.objects.count()
+
+
+def failing():
+    with transaction.atomic():
+        Order.objects.filter(id=1).update(qty=12)
+        raise ValueError("after a write")
 
 
 def ids(qs):
@@ -114,13 +120,29 @@ same(Order.objects.get(pk=1).qty, 11)
 Order.objects.get(pk=5).delete()
 same(all_.count(), 4)
 
-# What goes in a transaction, or asks with a subquery, is refused.
-# Django counts itself inside the transaction it could not open: the
-# connection is of no more use.
-refused("0A000", lambda: all_.filter(id__gt=3).delete())
+# A transaction is answered: what atomic() writes is there, and the
+# delete() of a queryset, which Django does in one.
+with transaction.atomic():
+    same(all_.count(), 4)
+    all_.filter(id=1).update(qty=12)
+same(Order.objects.get(pk=1).qty, 12)
+all_.filter(id=1).update(qty=11)
+same(all_.filter(id__gt=3).delete()[0], 1)
+same(all_.count(), 3)
+# atomic() inside atomic() is a savepoint, and there are none.
+refused("0A000", nested)
 connection.close()
-refused("0A000", in_a_transaction)
-connection.close()
+# What was written is not undone. Django is told so when it rolls back,
+# closes the connection and passes on the error that made it roll back:
+# the row is as the block left it.
+try:
+    failing()
+except ValueError:
+    pass
+else:
+    raise AssertionError("the error of the block is lost")
+same(Order.objects.get(pk=1).qty, 12)
+all_.filter(id=1).update(qty=11)
 same(all_.filter(id__in=all_.filter(ok=True).values("id")).count(), all_.filter(ok=True).count())
 same(ids(all_.filter(Exists(all_.filter(sym=OuterRef("sym"), ok=True))).order_by("id")),
      ids(all_.filter(sym__in=list(all_.filter(ok=True).values_list("sym", flat=True))).order_by("id")))

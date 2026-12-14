@@ -126,3 +126,73 @@ with conn.cursor() as cur:
     same(cur.fetchmany(3), [(4,)])
 
 conn.close()
+
+# Without autocommit psycopg begins a transaction before the first
+# statement. It is answered, and what is written in it is there at once.
+conn = psycopg.connect()
+status = psycopg.pq.TransactionStatus
+
+
+def refused(state, fn):
+    try:
+        fn()
+    except psycopg.Error as e:
+        same(e.sqlstate, state)
+    else:
+        raise AssertionError("no error, where %s was to come" % state)
+
+
+with conn.cursor() as cur:
+    cur.execute("SELECT count(*) FROM trades")
+    same(cur.fetchone(), (4,))
+    same(conn.info.transaction_status, status.INTRANS)
+    conn.commit()
+    same(conn.info.transaction_status, status.IDLE)
+    cur.execute("CREATE TABLE drvtx (a int)")
+    cur.execute("INSERT INTO drvtx VALUES (%s)", (1,))
+    conn.commit()
+
+    # Nothing was written, so there is nothing to undo.
+    cur.execute("SELECT a FROM drvtx")
+    same(cur.fetchall(), [(1,)])
+    conn.rollback()
+
+    # What was written cannot be undone: the rollback says so, the
+    # transaction is ended, and the row is there.
+    cur.execute("INSERT INTO drvtx VALUES (2)")
+    refused("0A000", conn.rollback)
+    same(conn.info.transaction_status, status.IDLE)
+    cur.execute("SELECT count(*) FROM drvtx")
+    same(cur.fetchone(), (2,))
+    conn.commit()
+
+    # After an error nothing is run until the transaction is ended.
+    refused("42703", lambda: cur.execute("SELECT nope FROM drvtx"))
+    same(conn.info.transaction_status, status.INERROR)
+    refused("25P02", lambda: cur.execute("SELECT 1"))
+    conn.rollback()
+    same(conn.info.transaction_status, status.IDLE)
+
+    # A transaction that only reads does not write.
+    conn.read_only = True
+    cur.execute("SELECT count(*) FROM drvtx")
+    same(cur.fetchone(), (2,))
+    refused("25006", lambda: cur.execute("INSERT INTO drvtx VALUES (3)"))
+    conn.rollback()
+    conn.read_only = False
+
+    # A block is a transaction; one inside another is a savepoint, and
+    # there are none.
+    with conn.transaction():
+        cur.execute("INSERT INTO drvtx VALUES (3)")
+    same(conn.info.transaction_status, status.IDLE)
+
+    def nested():
+        with conn.transaction():
+            with conn.transaction():
+                cur.execute("SELECT 1")
+
+    refused("0A000", nested)
+    cur.execute("DROP TABLE drvtx")
+    conn.commit()
+conn.close()

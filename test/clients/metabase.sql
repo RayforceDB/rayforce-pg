@@ -1,7 +1,7 @@
 # What Metabase 0.65 sends to connect and to learn of the tables, their
 # columns and their keys, a statement to a line, with the values it binds
 # written in. It reads the columns and the keys inside BEGIN READ ONLY,
-# which is refused: here they are asked outside one.
+# which was refused when this was recorded: here they are asked outside one.
 SET application_name = 'Metabase'
 SELECT 1
 SHOW TRANSACTION ISOLATION LEVEL

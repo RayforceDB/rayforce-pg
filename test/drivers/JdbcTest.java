@@ -202,7 +202,41 @@ public class JdbcTest {
       p.setProperty("prepareThreshold", threshold);
       try (Connection c = DriverManager.getConnection(url, p)) {
         run(c);
+        transaction(c);
       }
     }
+  }
+
+  // Without autocommit the driver begins a transaction with the first
+  // statement. What is written is there at once, so a rollback after a
+  // write is an error.
+  static void transaction(Connection c) throws SQLException {
+    c.setAutoCommit(false);
+    try (Statement st = c.createStatement()) {
+      try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM trades")) {
+        same(rows(ps), List.of("4"));
+      }
+      c.commit();
+      st.executeUpdate("CREATE TABLE jdbctx (a int)");
+      same(st.executeUpdate("INSERT INTO jdbctx VALUES (1)"), 1);
+      c.commit();
+      try (PreparedStatement ps = c.prepareStatement("SELECT a FROM jdbctx")) {
+        same(rows(ps), List.of("1"));
+      }
+      c.rollback();
+      same(st.executeUpdate("INSERT INTO jdbctx VALUES (2)"), 1);
+      try {
+        c.rollback();
+        throw new AssertionError("no error");
+      } catch (SQLException e) {
+        same(e.getSQLState(), "0A000");
+      }
+      try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM jdbctx")) {
+        same(rows(ps), List.of("2"));
+      }
+      st.executeUpdate("DROP TABLE jdbctx");
+      c.commit();
+    }
+    c.setAutoCommit(true);
   }
 }
