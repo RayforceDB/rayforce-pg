@@ -147,6 +147,8 @@ typedef struct {
 | `RPG_COUNT` | an integer, the rows changed | the tag is `tag`, a space and that number: `UPDATE 2` |
 | `RPG_DONE` | nothing of interest | `tag` as it is: `CREATE TABLE`, `INSERT 0 2`, `SET` |
 | `RPG_DEALLOCATE` | nothing to evaluate | the host forgets the prepared statement `names[0]`, or all when `ncols` is 0 |
+| `RPG_BEGIN` | nothing to evaluate | the host begins a transaction, one that only reads when `read_only` is set |
+| `RPG_COMMIT`, `RPG_ROLLBACK` | nothing to evaluate | the host ends its transaction; rayforce has none, so what a host tells of one is its own to keep, as the service does |
 
 An `INSERT`, `UPDATE` or `DELETE` with `RETURNING` is `RPG_ROWS`.
 

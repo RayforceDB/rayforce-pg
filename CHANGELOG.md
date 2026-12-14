@@ -4,6 +4,27 @@ All notable changes to rayforce-pg are documented in this file.
 
 ## **Unreleased**
 
+### New features
+
+- **`BEGIN`, `COMMIT` and `ROLLBACK` are answered.** They were errors, and
+  a driver that opens a transaction by itself had to be set to
+  autocommit. rayforce has no transactions, so nothing is undone: the
+  service keeps where the client's transaction stands and tells it as
+  PostgreSQL does. Reading is as at `READ COMMITTED`. What is written is
+  there at once; a `ROLLBACK` after a write is an error (`0A000`), and
+  what was written stays. After an error every statement is refused
+  (`25P02`) until the transaction is ended. `BEGIN READ ONLY` refuses a
+  write (`25006`). Refused still: `SAVEPOINT`, `REPEATABLE READ` and
+  `SERIALIZABLE`, `COMMIT AND CHAIN`, `PREPARE TRANSACTION`.
+- **Drivers and ORMs without autocommit.** psycopg and pgjdbc as they
+  come; SQLAlchemy with `use_native_hstore=False` alone; Django's
+  `atomic()` and the `delete()` of a queryset; Prisma's `createMany`,
+  `updateMany` and `$transaction`; `BeginTransactionAsync()` of Npgsql;
+  `Begin` of pgx; `BEGIN` from node-postgres. Each is tested.
+- **`DISCARD ALL` is answered**, and forgets the prepared statements: it
+  is what Npgsql sends when a connection of its pool is taken again, and
+  that connection was refused its first statement.
+
 ### Notes
 
 - **CI shows what the tests cover.** The `coverage` job puts a table of

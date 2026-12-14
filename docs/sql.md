@@ -959,13 +959,53 @@ and do nothing:
 `DEALLOCATE name` forgets a prepared statement of the connection, and
 `DEALLOCATE ALL` all of them. A name that is not there is `26000`.
 
+## Transactions
+
+`BEGIN` and `START TRANSACTION`, `COMMIT` and `END`, `ROLLBACK` and
+`ABORT` are answered. rayforce has no transactions, so nothing is
+translated: the service keeps where the client stands, and tells it with
+each answer as PostgreSQL does.
+
+```
+=> BEGIN;
+BEGIN
+=> SELECT count(*) FROM trades;
+ count 
+-------
+     4
+(1 row)
+
+=> COMMIT;
+COMMIT
+```
+
+- **Reading** is as at `READ COMMITTED`, PostgreSQL's default: each
+  statement sees what is there when it runs.
+- **Writing** is done at once. What is written is there for every client
+  before `COMMIT`, and `COMMIT` has nothing left to do.
+- **`ROLLBACK`** after nothing was written is answered `ROLLBACK`. After a
+  write it is an error, `0A000`: the transaction is ended, and what was
+  written stays.
+- **After an error** every statement is refused with `25P02` until
+  `COMMIT` or `ROLLBACK`. That `COMMIT` is answered `ROLLBACK`; if
+  something was written before the error, it is the same `0A000`.
+- **`BEGIN READ ONLY`** refuses `INSERT`, `UPDATE`, `DELETE`, `CREATE
+  TABLE` and `DROP TABLE` with `25006`.
+- **Isolation.** `READ UNCOMMITTED` and `READ COMMITTED` are taken.
+  `REPEATABLE READ` and `SERIALIZABLE` are refused in `BEGIN`: there is no
+  snapshot to keep.
+- **Not there:** `SAVEPOINT`, `COMMIT AND CHAIN`, `PREPARE TRANSACTION`.
+
+`DISCARD ALL`, which a connection pool sends to make a connection new,
+forgets the prepared statements; `DISCARD PLANS`, `SEQUENCES` and `TEMP`
+are taken and have nothing to do.
+
 ## Several statements at once
 
 A query of several statements apart by `;` is parsed once, and each
 statement is then translated and run in its turn, with its own answer.
 The first that fails ends the query: those behind it are not run, and
-those before it have taken effect, for there is no transaction around
-them.
+those before it have taken effect, for nothing is undone.
 
 ```
 => SELECT 1; SELECT nope FROM trades; SELECT 2;
@@ -1038,8 +1078,8 @@ client asks for; see [Types](types.md#binary-format).
 **Rows a few at a time.** Execute with a row limit sends that many rows
 and suspends the portal; the next Execute goes on where it stopped. The
 statement is run once, whole, at the first Execute. A portal lasts until
-the next Sync, for there is no transaction to keep it in; a named
-statement lasts until it is closed or deallocated.
+the next Sync, inside a transaction as outside one; a named statement
+lasts until it is closed or deallocated.
 
 `PREPARE` and `EXECUTE` written as SQL are refused; `DEALLOCATE` is taken.
 
@@ -1048,8 +1088,10 @@ statement lasts until it is closed or deallocated.
 Unless said otherwise the SQLSTATE is `0A000`, and the message names the
 construct and ends in "is not supported".
 
-**Transactions.** `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`,
-`SAVEPOINT`: a transaction is not supported.
+**Transactions.** `SAVEPOINT`, `RELEASE` and `ROLLBACK TO`; `BEGIN` at
+`REPEATABLE READ` or `SERIALIZABLE`; `COMMIT AND CHAIN`; `PREPARE
+TRANSACTION`. A `ROLLBACK` after a write is an error as well: see
+[Transactions](#transactions).
 
 **Queries.**
 
