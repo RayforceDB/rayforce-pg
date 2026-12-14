@@ -234,6 +234,104 @@ fails(sock, "26000", describe(b"S", b"b"))
 kinds, _ = answer(sock, query(b"DROP TABLE proto"))
 assert kinds == "CZ", kinds
 
+# ReadyForQuery tells where the client's transaction stands: I for none,
+# T inside one, E inside one that failed.
+def state(sock, *messages):
+    kinds, bodies = answer(sock, *messages)
+    return kinds, bodies[-1].decode(), bodies
+
+
+def same(got, want):
+    assert got == want, (got, want)
+
+
+tx = connect()
+same(state(tx, query(b"SELECT 1"))[1], "I")
+same(state(tx, query(b"CREATE TABLE ptx (a int)"))[1], "I")
+kinds, at, bodies = state(tx, query(b"BEGIN"))
+same((kinds, at, bodies[0]), ("CZ", "T", b"BEGIN\0"))
+# One begun inside another goes on as it was.
+same(state(tx, query(b"BEGIN"))[:2], ("CZ", "T"))
+same(state(tx, query(b"SELECT a FROM ptx"))[:2], ("TCZ", "T"))
+kinds, at, bodies = state(tx, query(b"COMMIT"))
+same((kinds, at, bodies[0]), ("CZ", "I", b"COMMIT\0"))
+# COMMIT and ROLLBACK of no transaction are answered.
+same(state(tx, query(b"COMMIT"))[:2], ("CZ", "I"))
+same(state(tx, query(b"ROLLBACK"))[:2], ("CZ", "I"))
+
+# A statement that fails leaves the transaction failed: nothing is run,
+# not even what could not be read, until it is ended; and COMMIT of it is
+# answered ROLLBACK.
+same(state(tx, query(b"BEGIN; SELECT nope FROM ptx; SELECT 1"))[:2], ("CEZ", "E"))
+for sql in (b"SELECT 1", b"INSERT INTO ptx VALUES (9)", b"SELECT nope", b"BEGIN"):
+    kinds, at, bodies = state(tx, query(sql))
+    same((kinds, at, code(bodies[0])), ("EZ", "E", "25P02"))
+same(state(tx, query(b""))[:2], ("IZ", "E"))  # the empty query is no statement
+kinds, at, bodies = state(tx, query(b"COMMIT"))
+same((kinds, at, bodies[0]), ("CZ", "I", b"ROLLBACK\0"))
+same(state(tx, query(b"SELECT count(*) FROM ptx"))[2][1], struct.pack("!Hi", 1, 1) + b"0")
+# A text that does not parse fails the transaction as well.
+same(state(tx, query(b"BEGIN"))[1], "T")
+kinds, at, bodies = state(tx, query(b"SELEC 1"))
+same((kinds, at, code(bodies[0])), ("EZ", "E", "42601"))
+same(state(tx, query(b"ROLLBACK"))[:2], ("CZ", "I"))
+
+# What is written is there at once. A ROLLBACK after a write is an error,
+# and ends the transaction; so is the COMMIT of one that failed after it.
+same(state(tx, query(b"BEGIN; INSERT INTO ptx VALUES (1)"))[:2], ("CCZ", "T"))
+kinds, at, bodies = state(tx, query(b"ROLLBACK"))
+same((kinds, at, code(bodies[0])), ("EZ", "I", "0A000"))
+same(state(tx, query(b"BEGIN; INSERT INTO ptx VALUES (2); SELECT nope FROM ptx"))[:2],
+     ("CCEZ", "E"))
+kinds, at, bodies = state(tx, query(b"COMMIT"))
+same((kinds, at, code(bodies[0])), ("EZ", "I", "0A000"))
+same(state(tx, query(b"SELECT count(*) FROM ptx"))[2][1], struct.pack("!Hi", 1, 1) + b"2")
+# A write that fails has written nothing to undo.
+same(state(tx, query(b"BEGIN; INSERT INTO ptx VALUES ('x')"))[:2], ("CEZ", "E"))
+same(state(tx, query(b"ROLLBACK"))[:2], ("CZ", "I"))
+
+# READ ONLY: a read is answered, a write refused, of data and of tables.
+same(state(tx, query(b"BEGIN READ ONLY; SELECT a FROM ptx"))[:2], ("CTDDCZ", "T"))
+kinds, at, bodies = state(tx, query(b"DELETE FROM ptx"))
+same((kinds, at, code(bodies[0])), ("EZ", "E", "25006"))
+same(state(tx, query(b"ROLLBACK; START TRANSACTION READ ONLY"))[:2], ("CCZ", "T"))
+kinds, at, bodies = state(tx, query(b"CREATE TABLE ptx2 (a int)"))
+same((kinds, at, code(bodies[0])), ("EZ", "E", "25006"))
+assert b"CREATE TABLE in a read-only" in bodies[0], bodies[0]
+same(state(tx, query(b"END"))[:2], ("CZ", "I"))
+# The next transaction is not read only for that.
+same(state(tx, query(b"BEGIN; INSERT INTO ptx VALUES (3); COMMIT"))[:2], ("CCCZ", "I"))
+
+# The extended protocol: BEGIN and what follows it in one batch, as pgjdbc
+# sends them; Sync tells the state.
+kinds, at, bodies = state(tx, parse(b"", b"BEGIN"), bind(b"", b""), execute(b""),
+                          parse(b"", b"SELECT count(*) FROM ptx"), bind(b"", b""),
+                          describe(b"P", b""), execute(b""), SYNC)
+same((kinds, at, bodies[2]), ("12C12TDCZ", "T", b"BEGIN\0"))
+same(state(tx, parse(b"", b"COMMIT"), bind(b"", b""), execute(b""), SYNC)[:2], ("12CZ", "I"))
+# An error fails the transaction at Sync. Then a statement is refused
+# when it is parsed, and when one parsed before is bound.
+same(state(tx, parse(b"keep", b"SELECT a FROM ptx"), SYNC)[:2], ("1Z", "I"))
+same(state(tx, query(b"BEGIN"))[1], "T")
+kinds, at, bodies = state(tx, bind(b"", b"none"), SYNC)
+same((kinds, at, code(bodies[0])), ("EZ", "E", "26000"))
+for messages in ((parse(b"", b"SELECT 1"),), (bind(b"", b"keep"),)):
+    kinds, at, bodies = state(tx, *messages, SYNC)
+    same((kinds, at, code(bodies[0])), ("EZ", "E", "25P02"))
+kinds, at, bodies = state(tx, parse(b"", b"COMMIT"), bind(b"", b""), execute(b""), SYNC)
+same((kinds, at, bodies[2]), ("12CZ", "I", b"ROLLBACK\0"))
+# A write inside a transaction that only reads is refused when it is run.
+kinds, at, bodies = state(tx, parse(b"", b"BEGIN READ ONLY"), bind(b"", b""), execute(b""),
+                          parse(b"", b"INSERT INTO ptx VALUES ($1)"), bind(b"", b"", (b"4",)),
+                          execute(b""), SYNC)
+same((kinds, at, code(bodies[-2])), ("12C12EZ", "E", "25006"))
+# A ROLLBACK after a write, bound and run.
+same(state(tx, query(b"ROLLBACK; BEGIN; INSERT INTO ptx VALUES (5)"))[:2], ("CCCZ", "T"))
+kinds, at, bodies = state(tx, parse(b"", b"ROLLBACK"), bind(b"", b""), execute(b""), SYNC)
+same((kinds, at, code(bodies[2])), ("12EZ", "I", "0A000"))
+same(state(tx, query(b"DROP TABLE ptx"))[:2], ("CZ", "I"))
+tx.close()
+
 # A message that is not whole in itself ends the connection.
 for broken in (msg(b"P", b"no end"), msg(b"B", b"\0\0\0"), msg(b"E", b"\0"),
                msg(b"D", b""), msg(b"C", b"X")):

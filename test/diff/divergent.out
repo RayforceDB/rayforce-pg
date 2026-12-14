@@ -87,8 +87,6 @@ ERROR:  NaN or Infinity is not supported
 ERROR:  NaN or Infinity is not supported
 -- SELECT upper(s), lower('ЮНИКОД Abc') FROM edge WHERE k = 8
 юникод ✓ 日本|ЮНИКОД abc
--- BEGIN
-ERROR:  a transaction is not supported
 -- SELECT count(*) FROM edge WHERE k = 20
 0
 -- SELECT interval '1 day 02:00:00', ts - timestamp '2026-07-09 00:00:00' FROM trades WHERE id = 2
@@ -116,3 +114,14 @@ ERROR:  more than one row returned by a subquery used as an expression
 ERROR:  missing FROM-clause entry for table "t"; a subquery may name a column of the query around it as equal to one of its own, in its WHERE
 -- SELECT ts::timestamp(0) FROM trades WHERE id = 5
 ERROR:  a time or timestamp rounded to fewer digits than it is kept to is not supported
+-- BEGIN; INSERT INTO txr VALUES (1); ROLLBACK
+BEGIN
+INSERT 0 1
+ERROR:  the transaction is ended, but what it changed is not undone: a statement takes effect when it is run
+-- SELECT count(*) FROM txr
+1
+-- BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1; COMMIT
+ERROR:  the isolation level REPEATABLE READ is not supported
+-- BEGIN; SAVEPOINT a; RELEASE a; COMMIT
+BEGIN
+ERROR:  a savepoint is not supported

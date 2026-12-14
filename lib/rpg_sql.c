@@ -5320,6 +5320,66 @@ void rpg_sql_parsed_free(rpg_parsed_t *p) {
   free(p);
 }
 
+/* BEGIN, COMMIT and ROLLBACK: there is nothing for rayforce to evaluate,
+ * which has no transactions. The host keeps what the client is told of its
+ * transaction; here the statement is named, and what cannot be kept at all
+ * is refused: a level of isolation above READ COMMITTED, which a statement
+ * that sees what the one before it did not is not, a savepoint, a
+ * transaction of two phases. */
+static void tr_transaction(tr_t *t, const PgQuery__TransactionStmt *s, rpg_sql_t *out) {
+  switch (s->kind) {
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_BEGIN:
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_START:
+    out->kind = RPG_BEGIN;
+    strcpy(out->tag, s->kind == PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_BEGIN
+                         ? "BEGIN"
+                         : "START TRANSACTION");
+    break;
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_COMMIT:
+    out->kind = RPG_COMMIT;
+    strcpy(out->tag, "COMMIT");
+    break;
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_ROLLBACK:
+    out->kind = RPG_ROLLBACK;
+    strcpy(out->tag, "ROLLBACK");
+    break;
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_SAVEPOINT:
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_RELEASE:
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_ROLLBACK_TO:
+    unsupported(t, "a savepoint");
+    return;
+  default:
+    unsupported(t, "a prepared transaction");
+    return;
+  }
+  if (s->chain) {
+    unsupported(t, "AND CHAIN");
+    return;
+  }
+  for (size_t i = 0; i < s->n_options; i++) {
+    const PgQuery__DefElem *d = s->options[i]->node_case == PG_QUERY__NODE__NODE_DEF_ELEM
+                                    ? s->options[i]->def_elem
+                                    : NULL;
+    const PgQuery__AConst *c =
+        d != NULL && d->arg != NULL && d->arg->node_case == PG_QUERY__NODE__NODE_A_CONST
+            ? d->arg->a_const
+            : NULL;
+    if (c == NULL)
+      continue;
+    if (strcmp(d->defname, "transaction_isolation") == 0 &&
+        c->val_case == PG_QUERY__A__CONST__VAL_SVAL &&
+        strncmp(c->sval->sval, "read ", 5) != 0) {
+      unsupported(t, strcmp(c->sval->sval, "serializable") == 0
+                         ? "the isolation level SERIALIZABLE"
+                         : "the isolation level REPEATABLE READ");
+      return;
+    }
+    if (strcmp(d->defname, "transaction_read_only") == 0)
+      out->read_only = c->val_case == PG_QUERY__A__CONST__VAL_IVAL && c->ival->ival != 0;
+  }
+  emit(t, "0");
+}
+
 static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *schema,
                          rpg_sql_t *out, bool describe) {
   memset(out, 0, sizeof *out);
@@ -5386,7 +5446,7 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
       tr_set(&t, stmt->variable_set_stmt, out);
       break;
     case PG_QUERY__NODE__NODE_TRANSACTION_STMT:
-      unsupported(&t, "a transaction");
+      tr_transaction(&t, stmt->transaction_stmt, out);
       break;
     default:
       unsupported(&t, node_name(stmt));

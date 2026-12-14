@@ -935,11 +935,42 @@ int main(void) {
   /* A time cut short at its hour: found by fuzzing, which read past it. */
   bad("SELECT sym FROM trades WHERE ts >= '2026-07-10 09'", "22007", "type timestamp");
   bad("SELECT sym FROM trades WHERE tm = '09'", "22007", "type time");
-  bad("BEGIN", "0A000", "a transaction is not supported");
-  bad("COMMIT", "0A000", "a transaction is not supported");
-  bad("ROLLBACK TO a", "0A000", "a transaction is not supported");
+  /* BEGIN, COMMIT and ROLLBACK are named for the host, which keeps the
+   * transaction: there is nothing to evaluate. */
+  does("BEGIN", "0", "BEGIN");
+  does("START TRANSACTION ISOLATION LEVEL READ COMMITTED", "0", "START TRANSACTION");
+  does("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "0", "BEGIN");
+  does("COMMIT", "0", "COMMIT");
+  does("END", "0", "COMMIT");
+  does("ROLLBACK", "0", "ROLLBACK");
+  does("ABORT", "0", "ROLLBACK");
+  bad("BEGIN ISOLATION LEVEL SERIALIZABLE", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  bad("START TRANSACTION ISOLATION LEVEL REPEATABLE READ", "0A000",
+      "the isolation level REPEATABLE READ is not supported");
+  bad("SAVEPOINT a", "0A000", "a savepoint is not supported");
+  bad("RELEASE a", "0A000", "a savepoint is not supported");
+  bad("ROLLBACK TO a", "0A000", "a savepoint is not supported");
+  bad("COMMIT AND CHAIN", "0A000", "AND CHAIN is not supported");
+  bad("PREPARE TRANSACTION 'x'", "0A000", "a prepared transaction is not supported");
 
   rpg_sql_t r;
+  static const struct {
+    const char *sql;
+    rpg_kind_t kind;
+    bool read_only;
+  } transactions[] = {{"BEGIN", RPG_BEGIN, false},
+                      {"BEGIN READ ONLY", RPG_BEGIN, true},
+                      {"START TRANSACTION READ WRITE", RPG_BEGIN, false},
+                      {"BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY", RPG_BEGIN, true},
+                      {"COMMIT", RPG_COMMIT, false},
+                      {"ROLLBACK", RPG_ROLLBACK, false}};
+  for (size_t i = 0; i < sizeof transactions / sizeof *transactions; i++) {
+    if (!rpg_sql_translate(transactions[i].sql, &schema, &r) ||
+        r.kind != transactions[i].kind || r.read_only != transactions[i].read_only)
+      failures++, fprintf(stderr, "sql: %s is not named as it is\n", transactions[i].sql);
+    rpg_sql_free(&r);
+  }
   if (!rpg_sql_translate(" ; ", &schema, &r) || r.rayfall != NULL || r.next != 0)
     failures++, fprintf(stderr, "sql: empty text is a statement\n");
   rpg_sql_free(&r);

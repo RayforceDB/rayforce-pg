@@ -83,6 +83,10 @@ typedef enum {
   RPG_DONE,  /* to nothing of interest: the tag is complete */
   RPG_DEALLOCATE, /* nothing to evaluate: the host forgets the prepared
                      statement names[0] names, or all of them when ncols is 0 */
+  RPG_BEGIN,    /* nothing to evaluate: the host begins a transaction, one
+                   that only reads when read_only is set */
+  RPG_COMMIT,   /* nothing to evaluate: the host ends its transaction */
+  RPG_ROLLBACK, /* as RPG_COMMIT, and what the transaction did is given up */
 } rpg_kind_t;
 
 typedef struct {
@@ -90,6 +94,7 @@ typedef struct {
   rpg_kind_t kind;
   char tag[32]; /* command tag: "SELECT", "UPDATE", "INSERT 0 2" */
   bool ddl;     /* the statement changes the schema */
+  bool read_only; /* RPG_BEGIN: the transaction is READ ONLY */
   bool catalog; /* the statement reads the catalog's tables, and so runs
                    where they are; no statement reads both kinds */
   char **names; /* RPG_ROWS: the result's column names, in order */
