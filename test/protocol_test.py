@@ -329,6 +329,10 @@ same((kinds, at, code(bodies[-2])), ("12C12EZ", "E", "25006"))
 same(state(tx, query(b"ROLLBACK; BEGIN; INSERT INTO ptx VALUES (5)"))[:2], ("CCCZ", "T"))
 kinds, at, bodies = state(tx, parse(b"", b"ROLLBACK"), bind(b"", b""), execute(b""), SYNC)
 same((kinds, at, code(bodies[2])), ("12EZ", "I", "0A000"))
+# What a pool sends to make a connection new: the statements are forgotten.
+kinds, at, bodies = state(tx, query(b"DISCARD ALL"))
+same((kinds, at, bodies[0]), ("CZ", "I", b"DISCARD ALL\0"))
+fails(tx, "26000", bind(b"", b"keep"))
 same(state(tx, query(b"DROP TABLE ptx"))[:2], ("CZ", "I"))
 tx.close()
 

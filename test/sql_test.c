@@ -953,6 +953,10 @@ int main(void) {
   bad("ROLLBACK TO a", "0A000", "a savepoint is not supported");
   bad("COMMIT AND CHAIN", "0A000", "AND CHAIN is not supported");
   bad("PREPARE TRANSACTION 'x'", "0A000", "a prepared transaction is not supported");
+  /* What a pool sends to make a connection new. */
+  does("DISCARD ALL", "0", "DISCARD ALL");
+  does("DISCARD PLANS", "0", "DISCARD PLANS");
+  does("DISCARD TEMP", "0", "DISCARD TEMP");
 
   rpg_sql_t r;
   static const struct {
@@ -964,7 +968,9 @@ int main(void) {
                       {"START TRANSACTION READ WRITE", RPG_BEGIN, false},
                       {"BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY", RPG_BEGIN, true},
                       {"COMMIT", RPG_COMMIT, false},
-                      {"ROLLBACK", RPG_ROLLBACK, false}};
+                      {"ROLLBACK", RPG_ROLLBACK, false},
+                      {"DISCARD ALL", RPG_DEALLOCATE, false},
+                      {"DISCARD SEQUENCES", RPG_DONE, false}};
   for (size_t i = 0; i < sizeof transactions / sizeof *transactions; i++) {
     if (!rpg_sql_translate(transactions[i].sql, &schema, &r) ||
         r.kind != transactions[i].kind || r.read_only != transactions[i].read_only)

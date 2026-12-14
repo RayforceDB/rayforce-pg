@@ -132,4 +132,5 @@ ERROR:  the transaction is ended, but what it changed is not undone: a statement
 3
 ERROR:  the isolation level SERIALIZABLE is not supported
 ERROR:  a savepoint is not supported
+DISCARD ALL
 DROP TABLE

@@ -5421,6 +5421,22 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
         fail(&t, RPG_OOM, "out of memory");
       break;
     }
+    case PG_QUERY__NODE__NODE_DISCARD_STMT: {
+      /* What a pool sends to make a connection new again. Of a session
+       * there is nothing here but its prepared statements, which ALL
+       * forgets; plans, sequences and temporary tables there are none. */
+      static const char *const tags[] = {"DISCARD ALL", "DISCARD PLANS", "DISCARD SEQUENCES",
+                                         "DISCARD TEMP"};
+      int which = (int)stmt->discard_stmt->target - PG_QUERY__DISCARD_MODE__DISCARD_ALL;
+      if (which < 0 || which > 3) {
+        unsupported(&t, "this DISCARD");
+        break;
+      }
+      strcpy(out->tag, tags[which]);
+      out->kind = which == 0 ? RPG_DEALLOCATE : RPG_DONE;
+      emit(&t, "0");
+      break;
+    }
     case PG_QUERY__NODE__NODE_VARIABLE_SHOW_STMT: {
       const char *name = stmt->variable_show_stmt->name;
       const char *value = setting(name);
