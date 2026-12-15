@@ -949,7 +949,8 @@ and do nothing:
 | --- | --- |
 | `SET application_name = 'x'`, `SET extra_float_digits = 3`, `SET client_min_messages = warning` | `SET`: these have no say in an answer |
 | `SET client_encoding = 'UTF8'`, `SET DateStyle = ISO, MDY`, `SET search_path = public` | `SET`: a setting given the value it has |
-| `SET TRANSACTION ISOLATION LEVEL ...`, `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ...` | `SET`, whatever the level: a statement is a transaction to itself |
+| `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`, `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED`, `SET transaction_isolation = 'read committed'` | `SET`: the level a client has |
+| `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`, `SET default_transaction_isolation = 'repeatable read'` | `0A000` the isolation level SERIALIZABLE (REPEATABLE READ) is not supported |
 | `RESET timezone`, `RESET ALL` | `RESET` |
 | `SET TIME ZONE 'Europe/Kyiv'` | `0A000` timezone cannot be set to anything but UTC |
 | `SET client_encoding = 'LATIN1'` | `0A000` client_encoding cannot be set to anything but UTF8 |
@@ -992,8 +993,11 @@ COMMIT
 - **`BEGIN READ ONLY`** refuses `INSERT`, `UPDATE`, `DELETE`, `CREATE
   TABLE` and `DROP TABLE` with `25006`.
 - **Isolation.** `READ UNCOMMITTED` and `READ COMMITTED` are taken.
-  `REPEATABLE READ` and `SERIALIZABLE` are refused in `BEGIN`: there is no
-  snapshot to keep.
+  `REPEATABLE READ` and `SERIALIZABLE` are refused with `0A000` wherever
+  they are asked for: in `BEGIN` and `START TRANSACTION`, in `SET
+  TRANSACTION`, `SET SESSION CHARACTERISTICS` and `SET
+  transaction_isolation`, and in any one of several modes given together.
+  There is no snapshot to keep.
 - **Not there:** `SAVEPOINT`, `COMMIT AND CHAIN`, `PREPARE TRANSACTION`.
 
 `DISCARD ALL`, which a connection pool sends to make a connection new,

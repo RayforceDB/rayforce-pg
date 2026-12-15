@@ -503,8 +503,9 @@ A write that fails is taken to have written nothing. A statement is as
 whole as rayforce makes it, inside a transaction as outside one.
 
 `BEGIN READ ONLY` refuses a write with `25006`, as PostgreSQL does. An
-isolation level above `READ COMMITTED` is refused in `BEGIN`
-(`0A000`): there is no snapshot to keep. There are no savepoints, and a
+isolation level above `READ COMMITTED` is refused in `BEGIN` and in
+`SET` (`0A000`), where PostgreSQL takes it: there is no snapshot to
+keep. There are no savepoints, and a
 second `BEGIN` or a `COMMIT` outside a transaction is answered without
 PostgreSQL's warning.
 

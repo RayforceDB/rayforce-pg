@@ -15,7 +15,9 @@ All notable changes to rayforce-pg are documented in this file.
   what was written stays. After an error every statement is refused
   (`25P02`) until the transaction is ended. `BEGIN READ ONLY` refuses a
   write (`25006`). Refused still: `SAVEPOINT`, `REPEATABLE READ` and
-  `SERIALIZABLE`, `COMMIT AND CHAIN`, `PREPARE TRANSACTION`.
+  `SERIALIZABLE` (in `BEGIN` and in `SET TRANSACTION`, `SET SESSION
+  CHARACTERISTICS` and `SET transaction_isolation` alike, which took any
+  level before), `COMMIT AND CHAIN`, `PREPARE TRANSACTION`.
 - **Drivers and ORMs without autocommit.** psycopg and pgjdbc as they
   come; SQLAlchemy with `use_native_hstore=False` alone; Django's
   `atomic()` and the `delete()` of a queryset; Prisma's `createMany`,
