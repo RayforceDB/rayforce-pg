@@ -112,4 +112,25 @@ ERROR:  an interval of months or years is not supported
 ERROR:  invalid input syntax for type interval: "soon"
 ERROR:  extract of "year" is not supported for this type
 ERROR:  date_trunc to "decade" is not supported
-ERROR:  a transaction is not supported
+CREATE TABLE
+BEGIN
+4
+INSERT 0 1
+COMMIT
+BEGIN
+1
+ERROR:  cannot execute INSERT in a read-only transaction
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+START TRANSACTION
+1
+ROLLBACK
+BEGIN
+INSERT 0 1
+ERROR:  the transaction is ended, but what it changed is not undone: a statement takes effect when it is run
+1
+3
+ERROR:  the isolation level SERIALIZABLE is not supported
+ERROR:  a savepoint is not supported
+DISCARD ALL
+DROP TABLE

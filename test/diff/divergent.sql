@@ -39,8 +39,6 @@ INSERT INTO edge (k, f8) VALUES (20, 'NaN')
 SELECT 'Infinity'::float8
 # upper() and lower() change the letters of ASCII alone.
 SELECT upper(s), lower('ЮНИКОД Abc') FROM edge WHERE k = 8
-# There are no transactions.
-BEGIN
 # Nothing of the above was stored.
 SELECT count(*) FROM edge WHERE k = 20
 # An interval is hours, minutes and seconds with no days of its own, and
@@ -71,3 +69,10 @@ SELECT id, (SELECT u.id FROM trades u WHERE u.sym = t.sym) FROM trades t WHERE s
 SELECT id FROM trades t WHERE EXISTS (SELECT count(*) + 1 FROM syms s WHERE s.sym = t.sym) ORDER BY id
 # A timestamp is not rounded to fewer digits.
 SELECT ts::timestamp(0) FROM trades WHERE id = 5
+# What a transaction wrote is there at once: a ROLLBACK after a write is an
+# error, and the row stays.
+BEGIN; INSERT INTO txr VALUES (1); ROLLBACK
+SELECT count(*) FROM txr
+# No more than READ COMMITTED is kept, and there are no savepoints.
+BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1; COMMIT
+BEGIN; SAVEPOINT a; RELEASE a; COMMIT

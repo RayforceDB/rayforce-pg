@@ -464,8 +464,31 @@ int main(void) {
   bad("SET TIME ZONE 'Europe/Kyiv'", "0A000", "timezone cannot be set to anything but UTC");
   bad("SET client_encoding = 'LATIN1'", "0A000", "anything but UTF8");
   bad("SET statement_timeout = 5", "42704", "statement_timeout");
-  does("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", "0", "SET");
+  /* An isolation level is taken or refused in SET as it is in BEGIN. */
   does("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED", "0", "SET");
+  does("SET TRANSACTION ISOLATION LEVEL READ COMMITTED", "0", "SET");
+  does("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED", "0", "SET");
+  does("SET transaction_isolation = 'read committed'", "0", "SET");
+  does("SET default_transaction_isolation TO 'read uncommitted'", "0", "SET");
+  does("RESET transaction_isolation", "0", "RESET");
+  does("SET default_transaction_isolation TO DEFAULT", "0", "SET");
+  bad("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  bad("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "0A000",
+      "the isolation level REPEATABLE READ is not supported");
+  bad("SET transaction_isolation = 'serializable'", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  bad("SET default_transaction_isolation TO 'repeatable read'", "0A000",
+      "the isolation level REPEATABLE READ is not supported");
+  bad("SET transaction_isolation = 'snapshot'", "22023",
+      "invalid value for parameter \"transaction_isolation\": \"snapshot\"");
+  /* Of several settings, every one is looked at, whichever comes first. */
+  bad("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, ISOLATION LEVEL SERIALIZABLE", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  bad("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, ISOLATION LEVEL READ COMMITTED",
+      "0A000", "the isolation level REPEATABLE READ is not supported");
+  bad("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY", "0A000", "this SET form");
+  bad("SET TRANSACTION READ ONLY, ISOLATION LEVEL SERIALIZABLE", "0A000", "this SET form");
   bad("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "0A000", "this SET form");
   ok("SELECT current_catalog, current_schema",
      "(select {from: (table [_] (list [0])) _c0: \"rayforce\" _c1: \"public\"})",
@@ -935,11 +958,56 @@ int main(void) {
   /* A time cut short at its hour: found by fuzzing, which read past it. */
   bad("SELECT sym FROM trades WHERE ts >= '2026-07-10 09'", "22007", "type timestamp");
   bad("SELECT sym FROM trades WHERE tm = '09'", "22007", "type time");
-  bad("BEGIN", "0A000", "a transaction is not supported");
-  bad("COMMIT", "0A000", "a transaction is not supported");
-  bad("ROLLBACK TO a", "0A000", "a transaction is not supported");
+  /* BEGIN, COMMIT and ROLLBACK are named for the host, which keeps the
+   * transaction: there is nothing to evaluate. */
+  does("BEGIN", "0", "BEGIN");
+  does("START TRANSACTION ISOLATION LEVEL READ COMMITTED", "0", "START TRANSACTION");
+  does("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "0", "BEGIN");
+  does("COMMIT", "0", "COMMIT");
+  does("END", "0", "COMMIT");
+  does("ROLLBACK", "0", "ROLLBACK");
+  does("ABORT", "0", "ROLLBACK");
+  bad("BEGIN ISOLATION LEVEL SERIALIZABLE", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  bad("START TRANSACTION ISOLATION LEVEL REPEATABLE READ", "0A000",
+      "the isolation level REPEATABLE READ is not supported");
+  /* every mode is looked at, not the first alone */
+  bad("BEGIN READ ONLY, ISOLATION LEVEL SERIALIZABLE", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  bad("BEGIN ISOLATION LEVEL READ COMMITTED, ISOLATION LEVEL REPEATABLE READ", "0A000",
+      "the isolation level REPEATABLE READ is not supported");
+  bad("START TRANSACTION READ WRITE, ISOLATION LEVEL SERIALIZABLE, DEFERRABLE", "0A000",
+      "the isolation level SERIALIZABLE is not supported");
+  does("BEGIN READ WRITE, ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE", "0", "BEGIN");
+  bad("SAVEPOINT a", "0A000", "a savepoint is not supported");
+  bad("RELEASE a", "0A000", "a savepoint is not supported");
+  bad("ROLLBACK TO a", "0A000", "a savepoint is not supported");
+  bad("COMMIT AND CHAIN", "0A000", "AND CHAIN is not supported");
+  bad("PREPARE TRANSACTION 'x'", "0A000", "a prepared transaction is not supported");
+  /* What a pool sends to make a connection new. */
+  does("DISCARD ALL", "0", "DISCARD ALL");
+  does("DISCARD PLANS", "0", "DISCARD PLANS");
+  does("DISCARD TEMP", "0", "DISCARD TEMP");
 
   rpg_sql_t r;
+  static const struct {
+    const char *sql;
+    rpg_kind_t kind;
+    bool read_only;
+  } transactions[] = {{"BEGIN", RPG_BEGIN, false},
+                      {"BEGIN READ ONLY", RPG_BEGIN, true},
+                      {"START TRANSACTION READ WRITE", RPG_BEGIN, false},
+                      {"BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY", RPG_BEGIN, true},
+                      {"COMMIT", RPG_COMMIT, false},
+                      {"ROLLBACK", RPG_ROLLBACK, false},
+                      {"DISCARD ALL", RPG_DEALLOCATE, false},
+                      {"DISCARD SEQUENCES", RPG_DONE, false}};
+  for (size_t i = 0; i < sizeof transactions / sizeof *transactions; i++) {
+    if (!rpg_sql_translate(transactions[i].sql, &schema, &r) ||
+        r.kind != transactions[i].kind || r.read_only != transactions[i].read_only)
+      failures++, fprintf(stderr, "sql: %s is not named as it is\n", transactions[i].sql);
+    rpg_sql_free(&r);
+  }
   if (!rpg_sql_translate(" ; ", &schema, &r) || r.rayfall != NULL || r.next != 0)
     failures++, fprintf(stderr, "sql: empty text is a statement\n");
   rpg_sql_free(&r);

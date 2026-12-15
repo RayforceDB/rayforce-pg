@@ -27,8 +27,9 @@ writes, one statement at a time.
 
 The three limits to know first:
 
-- **No transactions.** `BEGIN`, `COMMIT` and `ROLLBACK` are errors. Clients
-  must run in autocommit.
+- **Nothing is undone.** `BEGIN` and `COMMIT` are accepted, but every
+  statement takes effect when it runs. A `ROLLBACK` after a write is an
+  error, and the write stays.
 - **One thread.** While one statement runs, every other client waits.
 - **No cancel.** A CancelRequest is ignored. A statement that has started
   runs to the end, unless the `-s` time limit stops it.
@@ -122,19 +123,23 @@ are recorded and replayed. The settings come from the tests in
 | Client | Settings it needs |
 | --- | --- |
 | `psql` 15 to 19 | none |
-| psycopg 3 | `autocommit=True` |
-| SQLAlchemy 2, over psycopg 3 | `isolation_level="AUTOCOMMIT"`, `connect_args={"autocommit": True}` and `use_native_hstore=False` |
-| Django, over psycopg 3 | autocommit (the default), `USE_TZ = False`, `TIME_ZONE = "UTC"`, `"DISABLE_SERVER_SIDE_CURSORS": True`, models with `managed = False`, no migrations |
-| pgjdbc 42.7 | none (autocommit is its default) |
+| psycopg 3 | none |
+| SQLAlchemy 2, over psycopg 3 | `use_native_hstore=False` |
+| Django, over psycopg 3 | `USE_TZ = False`, `TIME_ZONE = "UTC"`, `"DISABLE_SERVER_SIDE_CURSORS": True`, models with `managed = False`, no migrations |
+| pgjdbc 42.7 | none |
 | pgx 5 | none |
 | node-postgres 8 | none |
 | Prisma 6 | models written by hand in `schema.prisma`, no migrations |
 | Npgsql 9 | `Server Compatibility Mode=NoTypeLoading` |
-| Metabase 0.65 | none to connect. See [Clients and tools](#clients-and-tools) for what it cannot do |
+| Metabase 0.65 | none to connect. See [Clients and tools](#clients-and-tools) for what is not checked |
+
+**Transactions.** A driver that opens a transaction on its own works
+without settings. Autocommit is still the simplest mode: it saves a `BEGIN`
+and a `COMMIT` around each statement, and nothing can be rolled back
+anyway. See [Transactions](#transactions).
 
 **ORMs.** Create the tables yourself with plain `CREATE TABLE`. Tables an
-ORM creates have keys and `NOT NULL`, which are refused, and migrations run
-inside a transaction.
+ORM creates have keys and `NOT NULL`, which are refused.
 
 **TLS.** Without `-c` and `-k` the service declines TLS:
 
@@ -199,12 +204,32 @@ Date and time rules:
 - `RETURNING` on all three. `INSERT` returns the rows as written, `UPDATE`
   the rows after the change, `DELETE` the rows as they were.
 
+### Transactions
+
+rayforce has no transactions, so nothing can be undone. The service
+accepts the statements and keeps track of the client's transaction state,
+so that drivers and tools which open a transaction on their own work.
+
+- `BEGIN`, `START TRANSACTION`, `COMMIT`, `END`, `ROLLBACK` and `ABORT`
+  are accepted.
+- Reads behave as in PostgreSQL's default level, `READ COMMITTED`: each
+  statement sees the data as it is when the statement runs.
+- Writes take effect at once and are visible to every client before
+  `COMMIT`.
+- `ROLLBACK` works when the transaction wrote nothing. After a write it is
+  an error (SQLSTATE `0A000`): the transaction ends and the write stays.
+- After an error inside a transaction, every statement is refused with
+  SQLSTATE `25P02` until `COMMIT` or `ROLLBACK`, as in PostgreSQL.
+- `BEGIN READ ONLY` refuses writes with SQLSTATE `25006`.
+- `DISCARD ALL`, which connection pools send to reset a connection, is
+  accepted.
+
 ### Session
 
 - `SHOW`, `current_setting()`, `DEALLOCATE`.
 - `SET` and `RESET` are accepted when they change nothing: for
   `application_name`, for a setting that already has that value, and for
-  any isolation level.
+  the isolation levels `READ COMMITTED` and `READ UNCOMMITTED`.
 - `version()`, `current_database()`, `current_schema()`, `CURRENT_CATALOG`
   and `CURRENT_SCHEMA`. The database is `rayforce` and the schema is
   `public`.
@@ -232,20 +257,21 @@ Details are in [docs/catalog.md](docs/catalog.md).
 | `psql` | `\d`, `\dt`, `\dn`, `\l`, `\d table`, `\df`, `\d+`, `\dt+` and `\d+ table` for versions 15 to 19; `\du` for 16 to 19 |
 | psycopg 3, pgjdbc, pgx, node-postgres, Npgsql | parameters, prepared statements and all the types below; the connection pools of node-postgres and Npgsql |
 | pgjdbc metadata | `getTables`, `getColumns`, `getSchemas`, `getCatalogs`, `getTableTypes`, `getTypeInfo`; the lists of keys and indexes are empty |
-| SQLAlchemy, Django, Prisma | read, filter, group, insert, update and delete, one object at a time; subqueries such as a queryset inside a filter, `Exists(OuterRef(...))` and `.exists()` |
+| SQLAlchemy, Django, Prisma | read, filter, group, insert, update and delete; their own transactions (`Session.commit()`, `atomic()`, `$transaction`, `createMany`, `updateMany`); subqueries such as a queryset inside a filter, `Exists(OuterRef(...))` and `.exists()` |
 | Metabase | connects, lists tables, runs SQL |
 | DBeaver | the statements its PostgreSQL plugin sends to connect and to list databases, schemas, tables, columns, types and roles |
 
 Known gaps:
 
 - **SQLAlchemy:** `create_all` and the inspector's `get_columns` are refused.
-- **Django:** `bulk_create`, `atomic()` and `delete()` on a queryset are
-  refused.
-- **Prisma:** `createMany`, `updateMany` and a `$transaction` of more than
-  one query are refused. `create`, `update` and `delete` work, and read the
-  row back with `RETURNING`.
-- **Metabase:** the query builder shows no columns. Metabase reads a
-  table's columns inside `BEGIN READ ONLY`, which is an error here.
+- **Django:** `bulk_create` and `atomic()` inside `atomic()` are refused.
+  An `atomic()` block that raises after a write does not take the write
+  back, and Django reports only the block's own exception.
+- **Prisma:** when `createMany`, `updateMany` or a `$transaction` fails
+  after a write, the write stays.
+- **Metabase:** it reads a table's columns inside `BEGIN READ ONLY`, which
+  is accepted now. Whether its query builder then shows the columns has
+  not been checked with Metabase itself.
 - **DBeaver:** the application itself has not been tried. The statements
   were taken from the plugin's source (DBeaver 26.3) and are replayed.
 
@@ -291,9 +317,13 @@ SQLSTATE `0A000` and a message that names the unsupported part.
 
 ### Transactions
 
-- `BEGIN`, `COMMIT` and `ROLLBACK` are errors.
-- A driver that opens transactions on its own must be set to autocommit.
-  See [Connecting](#connecting).
+- Nothing is undone: `ROLLBACK` after a write is an error, and the write
+  stays. Code that relies on rollback to take back changes is not served.
+- No `SAVEPOINT`, so no transaction inside a transaction.
+- No `REPEATABLE READ` or `SERIALIZABLE`, in `BEGIN` or in `SET`.
+- No `COMMIT AND CHAIN` and no `PREPARE TRANSACTION`.
+- Portals (cursors) do not survive from one Sync to the next, even inside
+  a transaction.
 
 ### Queries
 

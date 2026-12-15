@@ -62,7 +62,25 @@ await client.query("DROP TABLE node");
 // An error has its SQLSTATE, and the connection goes on.
 await assert.rejects(client.query("SELECT nope FROM trades"), (e) => e.code === "42703");
 await assert.rejects(client.query("SELECT id FROM trades WHERE qty = $1", ["abc"]), (e) => e.code === "22P02");
-await assert.rejects(client.query("BEGIN"), (e) => e.code === "0A000");
+
+// A transaction: what it writes is there at once, so a ROLLBACK after a
+// write is an error, and after an error only its end is answered.
+await client.query("CREATE TABLE nodetx (a int)");
+assert.equal((await client.query("BEGIN")).command, "BEGIN");
+await client.query("INSERT INTO nodetx VALUES ($1)", [1]);
+assert.equal((await client.query("COMMIT")).command, "COMMIT");
+await client.query("BEGIN");
+assert.equal((await rows("SELECT count(*) AS n FROM nodetx"))[0].n, 1);
+assert.equal((await client.query("ROLLBACK")).command, "ROLLBACK");
+await client.query("BEGIN");
+await client.query("INSERT INTO nodetx VALUES (2)");
+await assert.rejects(client.query("ROLLBACK"), (e) => e.code === "0A000");
+assert.equal((await rows("SELECT count(*) AS n FROM nodetx"))[0].n, 2);
+await client.query("BEGIN");
+await assert.rejects(client.query("SELECT nope FROM nodetx"), (e) => e.code === "42703");
+await assert.rejects(client.query("SELECT 1"), (e) => e.code === "25P02");
+assert.equal((await client.query("COMMIT")).command, "ROLLBACK");
+await client.query("DROP TABLE nodetx");
 assert.equal((await rows("SELECT count(*) AS n FROM trades"))[0].n, 4);
 await client.end();
 

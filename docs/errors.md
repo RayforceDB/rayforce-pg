@@ -17,9 +17,11 @@ the protocol or the connection.
 
 ## After an error
 
-There is no transaction to be aborted, so an error leaves nothing
-behind: the next statement is run as if the failed one had not been sent.
-The service always reports itself idle, never "in a failed transaction".
+Outside a transaction an error leaves nothing behind: the next statement
+is run as if the failed one had not been sent. Inside one, after `BEGIN`,
+an error fails the transaction: the service reports it as failed, and
+every statement is refused with `25P02` until `COMMIT` or `ROLLBACK` ends
+it. See [Differences](differences.md#a-transaction-cannot-be-undone).
 
 - In a query of several statements the first error ends the query. The
   statements behind it are not run; those before it stay done.
@@ -123,6 +125,14 @@ cannot be given to the client:
 | `0A000` | `column "b" has a type with no PostgreSQL type` | a selected column is of a type PostgreSQL has none for |
 | `XX000` | `column "x" is not of the type described` | a value does not fit the type the client was told when the statement was described |
 | `XX000` | `the result is not the table expected` | rayforce answered with something else than the table the statement promised |
+
+## Errors of a transaction
+
+| SQLSTATE | Message | When |
+| --- | --- | --- |
+| `25P02` | `current transaction is aborted, commands ignored until end of transaction block` | a statement other than `COMMIT` or `ROLLBACK`, after an error inside a transaction |
+| `25006` | `cannot execute INSERT in a read-only transaction` | a write after `BEGIN READ ONLY` |
+| `0A000` | `the transaction is ended, but what it changed is not undone: a statement takes effect when it is run` | `ROLLBACK` after a write, or `COMMIT` of a transaction that failed after one |
 
 ## Errors of the extended protocol
 

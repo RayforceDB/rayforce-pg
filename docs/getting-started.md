@@ -81,12 +81,17 @@ UPDATE 1
 => DELETE FROM trades WHERE id = 3;
 DELETE 1
 => BEGIN;
-ERROR:  a transaction is not supported
+BEGIN
+=> INSERT INTO trades VALUES (4, 'IBM', 10, 9.5, '2026-07-12');
+INSERT 0 1
+=> ROLLBACK;
+ERROR:  the transaction is ended, but what it changed is not undone: a statement takes effect when it is run
 ```
 
-The last answer is the first thing to know: there are no transactions, and
-each statement stands alone. [SQL](sql.md) has what is translated, and
-[Differences from PostgreSQL](differences.md) where an answer is not
+The last answer is the first thing to know: a transaction is answered,
+but nothing is undone. Each statement takes effect when it is run, and a
+`ROLLBACK` after a write says so. [SQL](sql.md) has what is translated,
+and [Differences from PostgreSQL](differences.md) where an answer is not
 PostgreSQL's.
 
 ## What a client sees

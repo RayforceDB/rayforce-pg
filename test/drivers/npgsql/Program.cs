@@ -98,14 +98,30 @@ await Refused("42703", () => Run("SELECT nope FROM trades"));
 await using (var cmd = new NpgsqlCommand("SELECT count(*) FROM trades", conn))
     Same((long)(await cmd.ExecuteScalarAsync())!, 4L);
 
-// A transaction is refused: BEGIN goes with the first statement in it.
-await Refused("0A000", async () =>
+// A transaction: BEGIN goes with the first statement in it. What is written
+// is there at once, so a rollback after a write is an error.
+await using (var other = await source.OpenConnectionAsync())
 {
-    await using var other = await source.OpenConnectionAsync();
-    await using var tx = await other.BeginTransactionAsync();
-    await using var cmd = new NpgsqlCommand("SELECT count(*) FROM trades", other, tx);
-    await cmd.ExecuteScalarAsync();
-});
+    await using (var tx = await other.BeginTransactionAsync())
+    {
+        await using var read = new NpgsqlCommand("SELECT count(*) FROM trades", other, tx);
+        Same((long)(await read.ExecuteScalarAsync())!, 4L);
+        await using var make = new NpgsqlCommand("CREATE TABLE npgtx (a int)", other, tx);
+        await make.ExecuteNonQueryAsync();
+        await tx.CommitAsync();
+    }
+    await Refused("0A000", async () =>
+    {
+        await using var tx = await other.BeginTransactionAsync();
+        await using var write = new NpgsqlCommand("INSERT INTO npgtx VALUES (1)", other, tx);
+        Same(await write.ExecuteNonQueryAsync(), 1);
+        await tx.RollbackAsync();
+    });
+    await using var count = new NpgsqlCommand("SELECT count(*) FROM npgtx", other);
+    Same((long)(await count.ExecuteScalarAsync())!, 1L);
+    await using var drop = new NpgsqlCommand("DROP TABLE npgtx", other);
+    await drop.ExecuteNonQueryAsync();
+}
 
 // The pool: connections at once.
 var counts = await Task.WhenAll(Enumerable.Range(1, 8).Select(async i =>

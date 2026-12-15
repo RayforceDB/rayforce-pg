@@ -8,8 +8,8 @@ the ones the tests use.
 | Client | Tested with | What it needs |
 | --- | --- | --- |
 | [`psql`](#psql) | 15 to 19 | nothing |
-| [psycopg](#psycopg) | psycopg 3 | `autocommit=True` |
-| [SQLAlchemy](#sqlalchemy) | SQLAlchemy 2 over psycopg 3 | `isolation_level="AUTOCOMMIT"`, `connect_args={"autocommit": True}`, `use_native_hstore=False` |
+| [psycopg](#psycopg) | psycopg 3 | nothing |
+| [SQLAlchemy](#sqlalchemy) | SQLAlchemy 2 over psycopg 3 | `use_native_hstore=False` |
 | [Django](#django) | over psycopg 3 | `USE_TZ = False`, `TIME_ZONE = "UTC"`, `"DISABLE_SERVER_SIDE_CURSORS": True`, unmanaged models |
 | [pgjdbc](#pgjdbc) | 42.7.4 | nothing |
 | [pgx](#pgx) | v5.7.1 | nothing |
@@ -21,10 +21,16 @@ the ones the tests use.
 
 ## What all of them share
 
-**Autocommit.** There are no transactions: `BEGIN`, `COMMIT` and
-`ROLLBACK` are errors with SQLSTATE `0A000`. A driver that opens a
-transaction by itself before the first statement must be told not to. Each
-statement takes effect when it is run, and there is nothing to roll back.
+**Transactions.** `BEGIN` and `COMMIT` are answered, so a driver that
+opens a transaction by itself works as it is. Nothing is undone, though:
+each statement takes effect when it is run, and a `ROLLBACK` after a
+write is an error with SQLSTATE `0A000`. Code that counts on a rollback
+to take back what it wrote is not served; code that writes and commits
+is. Autocommit is still the plainest way to use the service, and saves a
+`BEGIN` and a `COMMIT` around each statement. There are no savepoints, so
+a transaction inside a transaction is refused.
+[Differences](differences.md#a-transaction-cannot-be-undone) has the
+whole of it.
 
 **Tables made by plain DDL.** An ORM works over tables that are there
 already, made by a `CREATE TABLE` of columns and types alone. What an ORM
@@ -70,12 +76,13 @@ first that fails ends the line, and those behind it are not run.
 `\d+ table` work in every tested version, `\du` from 16 on.
 [Catalog](catalog.md#psql) has the whole list.
 
-Not working: `\copy`, for there is no `COPY`; and a `BEGIN` typed by hand.
+Not working: `\copy`, for there is no `COPY`.
 
 ## psycopg
 
 `test/drivers/psycopg_test.py`. psycopg opens a transaction before the
-first statement unless the connection is in autocommit.
+first statement unless the connection is in autocommit. Both ways are
+tested; the snippet is in autocommit.
 
 ```python
 import psycopg
@@ -97,18 +104,24 @@ True)`), with `int`, `str`, `float`, `bool`, `date`, `datetime` and
 row counts of `INSERT`, `UPDATE` and `DELETE`; `fetchmany`; errors with
 their SQLSTATE, after which the connection goes on.
 
+Without autocommit, tested as well: reading and `commit()`; writing and
+`commit()`; `rollback()` after reading; `conn.read_only = True`, which
+refuses a write (`25006`); a `with conn.transaction():` block.
+
 Not working:
 
-- A connection without `autocommit=True`: the `BEGIN` psycopg sends is an
-  error.
+- `rollback()` after a write: SQLSTATE `0A000`, and the row stays. When
+  a `with` block rolls back because of an exception, psycopg logs that
+  error and passes the exception on.
+- `conn.transaction()` inside another: it is a savepoint (`0A000`).
 - `float("nan")` and `float("inf")` as parameters: SQLSTATE `0A000`.
 
 ## SQLAlchemy
 
-`test/drivers/sqlalchemy_test.py`, over psycopg 3. Beside autocommit, the
-engine is kept from the two things it does in a transaction of its own
-when it first connects: the isolation level is named, so that it is not
-asked for, and hstore is not looked up.
+`test/drivers/sqlalchemy_test.py`, over psycopg 3. The engine is kept
+from looking up hstore when it first connects, which it does in a
+savepoint. The snippet and most of the test are in autocommit; an engine
+with `use_native_hstore=False` alone is tested as well.
 
 ```python
 from sqlalchemy import create_engine, text
@@ -164,13 +177,18 @@ Not working, each refused with `0A000` but the second:
 - The inspector's `get_columns()`: it asks of `pg_sequence`, which the
   catalog has not (`42P01`), with subqueries that name columns of the
   query around them in more ways than are rewritten.
-- An engine without the autocommit settings: it opens a transaction when
-  it connects.
+- A session's `rollback()` after it has flushed a change: the change is
+  not undone, and the rollback is an error.
+- An engine without `use_native_hstore=False`: the lookup of hstore is in
+  a savepoint.
+
+Without the autocommit settings, tested: `connect()` with `commit()`,
+`engine.begin()`, and a `Session` that changes an object and commits.
 
 ## Django
 
 `test/drivers/django_test.py`, over psycopg 3. Django runs in autocommit
-unless told otherwise, which is what is needed. `TIME_ZONE` is UTC, the
+unless told otherwise. `TIME_ZONE` is UTC, the
 zone the service names, so that Django does not try to set another.
 Server-side cursors are a `DECLARE`, which is refused, so they are turned
 off. A table is made by plain DDL and its model is unmanaged, for
@@ -213,16 +231,21 @@ Tested: `save`, `get`, `filter` and `exclude` with `Q`, `__in`,
 `values().annotate()` with `Count` and `Sum`, `aggregate`, `count`,
 `exists`, `first`; a queryset inside a filter (`id__in=other_queryset`)
 and `Exists(OuterRef(...))` by one column; `update()` with a value and
-with `F`; the `delete()` of one object;
+with `F`; the `delete()` of one object and of a queryset;
+`transaction.atomic()` around reads and writes;
 `connection.introspection.table_names()`.
 
 Not working, each refused with `0A000`:
 
 - `bulk_create()`: several objects at once go as `INSERT ... SELECT`.
-- The `delete()` of a queryset, and `transaction.atomic()`: both open a
-  transaction. Django then counts itself inside the transaction it could
-  not open, and the connection is of no more use: close it
-  (`connection.close()`) and Django opens another.
+- `atomic()` inside `atomic()`: it is a savepoint. The connection is of
+  no more use then: close it (`connection.close()`) and Django opens
+  another.
+
+**An `atomic()` block that raises after it wrote does not take the write
+back.** Django rolls back, is told that nothing is undone, closes the
+connection and passes on the exception of the block: the program sees
+that exception alone, and the rows are as the block left them.
 
 Migrations are not used.
 
@@ -260,8 +283,10 @@ Tested: `Statement` and `PreparedStatement` with `setInt`, `setLong`,
 `getIndexInfo`, `getImportedKeys` and `getExportedKeys`, which are empty.
 [Catalog](catalog.md#pgjdbc) has what each answers.
 
-A connection with `setAutoCommit(false)` is not tested: the driver then
-opens a transaction, and `BEGIN` is an error.
+With `setAutoCommit(false)` the driver begins a transaction with the
+first statement. Tested: reading and writing with `commit()`, and
+`rollback()` after reading. `rollback()` after a write is an
+`SQLException` with the state `0A000`, and the row stays.
 
 ## pgx
 
@@ -291,7 +316,10 @@ the text does not tell, as in `SELECT $1`, is refused with SQLSTATE
 Tested: `QueryRow` and `Query` with parameters of `int32`, `int64`,
 `float64`, `bool`, `string`, `time.Time` and `nil`; NULLs read into
 pointers; grouped aggregates; `Exec` with `RowsAffected`; errors as
-`*pgconn.PgError` with their code; `Ping`.
+`*pgconn.PgError` with their code; `Ping`; `Begin` with `Commit`.
+
+`Rollback` after a write is a `*pgconn.PgError` with the code `0A000`.
+pgx closes the connection when a rollback fails, and the row stays.
 
 ## node-postgres
 
@@ -325,7 +353,9 @@ named statement prepared once and bound again, row counts, several
 statements in one query, errors with their `code`, and `pg.Pool` with
 several clients at once.
 
-Not working: `client.query("BEGIN")`, an error with code `0A000`.
+`client.query("BEGIN")`, `COMMIT` and `ROLLBACK` are answered. A
+`ROLLBACK` after a write is rejected with the code `0A000`, and the row
+stays.
 
 ## Prisma
 
@@ -367,15 +397,14 @@ Tested: `$queryRawUnsafe` and `$executeRawUnsafe`; `create`, `findUnique`,
 `findMany` with `where`, `OR`, `NOT`, `in`, `startsWith`, `endsWith`,
 `contains` with `mode: "insensitive"`, `distinct`, `orderBy`, `skip` and
 `take`; `findFirst`, `count`, `groupBy`, `aggregate`; `update`, `delete`
-and `deleteMany`; a `$transaction` of one query.
+and `deleteMany`; `createMany` and `updateMany`; a `$transaction` of
+several queries, and of a function.
 
-Not working, for Prisma does each in a transaction of its own:
+Prisma does `createMany`, `updateMany` and `$transaction` in a
+transaction of its own. When one of them fails after it wrote, what it
+wrote is not undone.
 
-- `createMany` and `updateMany`.
-- A `$transaction` of more than one query, or of a function.
-
-Migrations are not used: a migration writes keys and runs in a
-transaction.
+Migrations are not used: a migration writes keys.
 
 ## Npgsql
 
@@ -405,23 +434,28 @@ typed parameters; `PrepareAsync`; `ExecuteNonQueryAsync` with its count;
 an `NpgsqlBatch` of several statements; errors as `PostgresException`
 with `SqlState`; commands from the data source's pool, several at once.
 
-Not working: `BeginTransactionAsync()`. The `BEGIN` goes with the first
-statement in the transaction, and that statement fails with `0A000`.
+`BeginTransactionAsync()` with `CommitAsync()` is tested. `RollbackAsync()`
+after a write is a `PostgresException` with `0A000`, and the row stays.
+A connection given back to the pool and taken again is tested: the
+`DISCARD ALL` Npgsql sends to make it new is answered.
 
 ## Metabase
 
 Metabase 0.65 connects, lists the tables and runs SQL typed into its
 editor. Nothing needs setting to connect.
 
-It reads the columns of a table, and the keys, inside `BEGIN READ ONLY`,
-which is an error. So it learns of no columns, and its query builder has
-none to offer; what works is SQL sent as it is written.
+It reads the columns of a table, and the keys, inside `BEGIN READ ONLY`.
+That was an error up to 0.2.0, so Metabase learned of no columns and its
+query builder had none to offer. `BEGIN READ ONLY` is answered now, and
+the statements Metabase sends inside it are each answered on their own;
+that the query builder then shows the columns has not been checked with
+Metabase itself.
 
 Metabase is not driven by a test. The statements it sends to connect and
 to learn of the tables are kept in `test/clients/metabase.sql`, with the
 values it binds written in, and `make e2e` replays them and expects each
 to be answered without an error. The statements of that transaction are
-replayed outside one.
+replayed outside one, as they were recorded.
 
 ## DBeaver
 

@@ -5167,6 +5167,39 @@ static void tr_delete(tr_t *t, const PgQuery__DeleteStmt *d, rpg_sql_t *stmt) {
   stmt->kind = RPG_COUNT;
 }
 
+/* An isolation level is taken when it is READ COMMITTED, which is what a
+ * client has, or READ UNCOMMITTED, which PostgreSQL takes for it. Above it,
+ * a statement that sees what the one before it did not is not isolated as
+ * asked, so REPEATABLE READ and SERIALIZABLE are refused wherever they are
+ * asked for: in BEGIN, SET TRANSACTION, SET SESSION CHARACTERISTICS and
+ * SET transaction_isolation. Whether `level` was refused. */
+static bool isolation_refused(tr_t *t, const char *level) {
+  if (strcasecmp(level, "read committed") == 0 || strcasecmp(level, "read uncommitted") == 0)
+    return false;
+  if (strcasecmp(level, "serializable") == 0)
+    unsupported(t, "the isolation level SERIALIZABLE");
+  else if (strcasecmp(level, "repeatable read") == 0)
+    unsupported(t, "the isolation level REPEATABLE READ");
+  else
+    fail(t, "22023", "invalid value for parameter \"transaction_isolation\": \"%s\"", level);
+  return true;
+}
+
+/* The level an option of a transaction asks for, or NULL when it asks for
+ * none. */
+static const char *isolation_of(const PgQuery__Node *n) {
+  const PgQuery__DefElem *d =
+      n != NULL && n->node_case == PG_QUERY__NODE__NODE_DEF_ELEM ? n->def_elem : NULL;
+  const PgQuery__AConst *c =
+      d != NULL && d->arg != NULL && d->arg->node_case == PG_QUERY__NODE__NODE_A_CONST
+          ? d->arg->a_const
+          : NULL;
+  return c != NULL && strcmp(d->defname, "transaction_isolation") == 0 &&
+                 c->val_case == PG_QUERY__A__CONST__VAL_SVAL
+             ? c->sval->sval
+             : NULL;
+}
+
 /* SET and RESET: there is nothing to set, so one is taken when it changes
  * nothing in what is answered, and refused when it asks for anything else.
  * A setting is taken to the value it has; these have no say in an answer. */
@@ -5182,16 +5215,18 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
   bool fine = v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_RESET_ALL;
   char value[128] = "";
   if (v->kind == PG_QUERY__VARIABLE_SET_KIND__VAR_SET_MULTI) {
-    /* An isolation level, any: a statement is a transaction to itself, and
-     * alone it is as isolated as any level asks. */
+    /* An isolation level, taken as BEGIN takes it: each one given is looked
+     * at, and nothing else may be set. */
     fine = v->n_args > 0;
     for (size_t i = 0; i < v->n_args && fine; i++)
-      fine = v->args[i]->node_case == PG_QUERY__NODE__NODE_DEF_ELEM &&
-             strcmp(v->args[i]->def_elem->defname, "transaction_isolation") == 0;
+      fine = isolation_of(v->args[i]) != NULL;
     if (!fine) {
       unsupported(t, "this SET form");
       return;
     }
+    for (size_t i = 0; i < v->n_args; i++)
+      if (isolation_refused(t, isolation_of(v->args[i])))
+        return;
   }
   if (!reset && !fine && v->kind != PG_QUERY__VARIABLE_SET_KIND__VAR_SET_VALUE) {
     unsupported(t, "this SET form");
@@ -5209,6 +5244,13 @@ static void tr_set(tr_t *t, const PgQuery__VariableSetStmt *v, rpg_sql_t *stmt) 
       snprintf(value + len, sizeof value - len, "%s%d", i ? ", " : "", c->ival->ival);
     else
       value[0] = '\0', i = v->n_args;
+  }
+  if (!fine && !reset && (strcasecmp(v->name, "transaction_isolation") == 0 ||
+                          strcasecmp(v->name, "default_transaction_isolation") == 0)) {
+    /* the level by its setting's name, taken as SET TRANSACTION takes it */
+    if (isolation_refused(t, value))
+      return;
+    fine = true;
   }
   const char *now = fine ? NULL : setting(v->name);
   fine = fine || (now != NULL && (reset || strcasecmp(now, value) == 0));
@@ -5320,6 +5362,61 @@ void rpg_sql_parsed_free(rpg_parsed_t *p) {
   free(p);
 }
 
+/* BEGIN, COMMIT and ROLLBACK: there is nothing for rayforce to evaluate,
+ * which has no transactions. The host keeps what the client is told of its
+ * transaction; here the statement is named, and what cannot be kept at all
+ * is refused: a level of isolation above READ COMMITTED, which a statement
+ * that sees what the one before it did not is not, a savepoint, a
+ * transaction of two phases. */
+static void tr_transaction(tr_t *t, const PgQuery__TransactionStmt *s, rpg_sql_t *out) {
+  switch (s->kind) {
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_BEGIN:
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_START:
+    out->kind = RPG_BEGIN;
+    strcpy(out->tag, s->kind == PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_BEGIN
+                         ? "BEGIN"
+                         : "START TRANSACTION");
+    break;
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_COMMIT:
+    out->kind = RPG_COMMIT;
+    strcpy(out->tag, "COMMIT");
+    break;
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_ROLLBACK:
+    out->kind = RPG_ROLLBACK;
+    strcpy(out->tag, "ROLLBACK");
+    break;
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_SAVEPOINT:
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_RELEASE:
+  case PG_QUERY__TRANSACTION_STMT_KIND__TRANS_STMT_ROLLBACK_TO:
+    unsupported(t, "a savepoint");
+    return;
+  default:
+    unsupported(t, "a prepared transaction");
+    return;
+  }
+  if (s->chain) {
+    unsupported(t, "AND CHAIN");
+    return;
+  }
+  for (size_t i = 0; i < s->n_options; i++) {
+    const PgQuery__DefElem *d = s->options[i]->node_case == PG_QUERY__NODE__NODE_DEF_ELEM
+                                    ? s->options[i]->def_elem
+                                    : NULL;
+    const PgQuery__AConst *c =
+        d != NULL && d->arg != NULL && d->arg->node_case == PG_QUERY__NODE__NODE_A_CONST
+            ? d->arg->a_const
+            : NULL;
+    if (c == NULL)
+      continue;
+    const char *level = isolation_of(s->options[i]);
+    if (level != NULL && isolation_refused(t, level))
+      return;
+    if (strcmp(d->defname, "transaction_read_only") == 0)
+      out->read_only = c->val_case == PG_QUERY__A__CONST__VAL_IVAL && c->ival->ival != 0;
+  }
+  emit(t, "0");
+}
+
 static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *schema,
                          rpg_sql_t *out, bool describe) {
   memset(out, 0, sizeof *out);
@@ -5361,6 +5458,22 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
         fail(&t, RPG_OOM, "out of memory");
       break;
     }
+    case PG_QUERY__NODE__NODE_DISCARD_STMT: {
+      /* What a pool sends to make a connection new again. Of a session
+       * there is nothing here but its prepared statements, which ALL
+       * forgets; plans, sequences and temporary tables there are none. */
+      static const char *const tags[] = {"DISCARD ALL", "DISCARD PLANS", "DISCARD SEQUENCES",
+                                         "DISCARD TEMP"};
+      int which = (int)stmt->discard_stmt->target - PG_QUERY__DISCARD_MODE__DISCARD_ALL;
+      if (which < 0 || which > 3) {
+        unsupported(&t, "this DISCARD");
+        break;
+      }
+      strcpy(out->tag, tags[which]);
+      out->kind = which == 0 ? RPG_DEALLOCATE : RPG_DONE;
+      emit(&t, "0");
+      break;
+    }
     case PG_QUERY__NODE__NODE_VARIABLE_SHOW_STMT: {
       const char *name = stmt->variable_show_stmt->name;
       const char *value = setting(name);
@@ -5386,7 +5499,7 @@ static bool translate_at(const rpg_parsed_t *p, int at, const rpg_schema_t *sche
       tr_set(&t, stmt->variable_set_stmt, out);
       break;
     case PG_QUERY__NODE__NODE_TRANSACTION_STMT:
-      unsupported(&t, "a transaction");
+      tr_transaction(&t, stmt->transaction_stmt, out);
       break;
     default:
       unsupported(&t, node_name(stmt));

@@ -109,6 +109,10 @@ typedef struct {
   portal_t *portals;
   int nportals;
   bool skip; /* an extended-protocol message failed: wait for Sync */
+  char tx; /* as ReadyForQuery tells it: 'I' in no transaction, 'T' in one,
+              'E' in one that failed and waits to be ended */
+  bool tx_ro;    /* the transaction is READ ONLY */
+  bool tx_wrote; /* a statement of the transaction changed something */
 } client_t;
 
 static client_t clients[MAX_CLIENTS];
@@ -361,7 +365,8 @@ static int64_t login(client_t *c, const char *password) {
   rpg_put_param_status(&c->out, "TimeZone", "UTC");
   rpg_put_param_status(&c->out, "standard_conforming_strings", "on");
   rpg_put_backend_key(&c->out, (int32_t)(c - clients), 0);
-  rpg_put_ready(&c->out, 'I');
+  c->tx = 'I';
+  rpg_put_ready(&c->out, c->tx);
   return h;
 }
 
@@ -542,6 +547,73 @@ static bool deallocate(client_t *c, const rpg_sql_t *stmt) {
   return false;
 }
 
+/* ---- Transactions ----
+ *
+ * rayforce has none: a statement takes effect when it is run, and nothing
+ * undoes it. What is kept here is what the client is told of its
+ * transaction, so that one who begins and commits is answered as by
+ * PostgreSQL. Reading is the same inside one as outside: as at READ
+ * COMMITTED, each statement sees what is there when it runs. Writing is
+ * done at once, and so the one promise that cannot be kept is refused
+ * aloud: a ROLLBACK after something was changed is an error. */
+
+static bool tx_ends(const rpg_sql_t *stmt) {
+  return stmt->kind == RPG_COMMIT || stmt->kind == RPG_ROLLBACK;
+}
+
+/* Whether a statement changes what rayforce holds. */
+static bool writes(const rpg_sql_t *stmt) {
+  return stmt->ddl || strncmp(stmt->tag, "INSERT", 6) == 0 ||
+         strncmp(stmt->tag, "UPDATE", 6) == 0 || strncmp(stmt->tag, "DELETE", 6) == 0;
+}
+
+/* Why a statement may not be run as the client's transaction stands: the
+ * SQLSTATE, with `msg` written; NULL when it may. `stmt` is NULL for a
+ * text that could not be translated. */
+static const char *tx_refuses(const client_t *c, const rpg_sql_t *stmt, char *msg,
+                              size_t cap) {
+  if (c->tx == 'E' && (stmt == NULL || (stmt->rayfall != NULL && !tx_ends(stmt)))) {
+    snprintf(msg, cap,
+             "current transaction is aborted, commands ignored until end of "
+             "transaction block");
+    return "25P02";
+  }
+  if (c->tx == 'T' && c->tx_ro && stmt != NULL && stmt->rayfall != NULL && writes(stmt)) {
+    snprintf(msg, cap, "cannot execute %.*s in a read-only transaction",
+             stmt->ddl ? (int)strlen(stmt->tag) : 6, stmt->tag);
+    return "25006";
+  }
+  return NULL;
+}
+
+/* BEGIN, COMMIT or ROLLBACK, with the tag to answer in `tag`. NULL, or the
+ * SQLSTATE with `msg` written: the transaction is ended then as well. */
+static const char *tx_run(client_t *c, const rpg_sql_t *stmt, char *tag, size_t cap,
+                          char *msg, size_t msgcap) {
+  snprintf(tag, cap, "%s", stmt->tag);
+  if (stmt->kind == RPG_BEGIN) {
+    if (c->tx == 'I') { /* one begun inside another goes on as it was */
+      c->tx = 'T';
+      c->tx_ro = stmt->read_only;
+      c->tx_wrote = false;
+    }
+    return NULL;
+  }
+  /* A transaction that failed is given up, whichever way it is ended. */
+  bool back = stmt->kind == RPG_ROLLBACK || c->tx == 'E';
+  bool lost = back && c->tx != 'I' && c->tx_wrote;
+  if (back)
+    snprintf(tag, cap, "ROLLBACK");
+  c->tx = 'I';
+  c->tx_wrote = false;
+  if (!lost)
+    return NULL;
+  snprintf(msg, msgcap,
+           "the transaction is ended, but what it changed is not undone: "
+           "a statement takes effect when it is run");
+  return "0A000";
+}
+
 /* Evaluate one translated statement and answer it. false: it failed, and
  * the client has been told. */
 static bool run(client_t *c, const rpg_sql_t *stmt) {
@@ -551,11 +623,21 @@ static bool run(client_t *c, const rpg_sql_t *stmt) {
     rpg_put_command_complete(&c->out, stmt->tag);
     return true;
   }
+  if (stmt->kind == RPG_BEGIN || tx_ends(stmt)) {
+    char tag[32], msg[128];
+    const char *state = tx_run(c, stmt, tag, sizeof tag, msg, sizeof msg);
+    if (state != NULL)
+      rpg_put_error(&c->out, "ERROR", state, msg);
+    else
+      rpg_put_command_complete(&c->out, tag);
+    return state == NULL;
+  }
   ray_t *res = evaluate(c, stmt);
   if (RAY_IS_ERR(res)) {
     put_ray_error(c, res);
     return false;
   }
+  c->tx_wrote = c->tx_wrote || (c->tx == 'T' && writes(stmt));
   bool ok = true;
   if (stmt->kind == RPG_ROWS) {
     ok = put_table(c, stmt, res);
@@ -582,18 +664,24 @@ static void on_query(client_t *c, const char *sql) {
     rpg_sql_free(&stmt);
   }
   int n = parsed != NULL ? rpg_sql_count(parsed) : 0;
-  bool stale = true;
+  bool stale = true, failed = parsed == NULL;
   for (int i = 0; parsed != NULL && i < (n > 0 ? n : 1); i++) {
     if (stale) {
       schema_free(&schema);
       ray_t *err = schema_fetch(c->ipc, &schema);
       if (err != NULL) {
         put_ray_error(c, err);
+        failed = true;
         break;
       }
     }
     bool ok = rpg_sql_translate_at(parsed, i, &schema, &stmt);
-    if (!ok)
+    char why[128];
+    const char *state = tx_refuses(c, ok ? &stmt : NULL, why, sizeof why);
+    if (state != NULL) {
+      rpg_put_error(&c->out, "ERROR", state, why);
+      ok = false;
+    } else if (!ok)
       rpg_put_error(&c->out, "ERROR", stmt.sqlstate, stmt.error);
     else if (stmt.rayfall == NULL)
       rpg_put_empty_query(&c->out);
@@ -605,13 +693,16 @@ static void on_query(client_t *c, const char *sql) {
     }
     stale = stmt.ddl;
     rpg_sql_free(&stmt);
+    failed = !ok;
     if (!ok)
       break;
   }
   rpg_sql_parsed_free(parsed);
   schema_free(&schema);
+  if (failed && c->tx == 'T')
+    c->tx = 'E'; /* until the client ends it */
   if (!c->closing) /* after FATAL nothing follows */
-    rpg_put_ready(&c->out, 'I');
+    rpg_put_ready(&c->out, c->tx);
 }
 
 /* ---- Extended protocol ---- */
@@ -677,7 +768,12 @@ static void on_parse(client_t *c, const rpg_msg_t *m) {
   prepared_t st = {0};
   bool ok = rpg_sql_describe(p.sql, &schema, &st.desc);
   schema_free(&schema);
-  if (!ok)
+  char why[128];
+  const char *state = c->tx == 'E' ? tx_refuses(c, ok ? &st.desc : NULL, why, sizeof why)
+                                   : NULL;
+  if (state != NULL)
+    ext_error(c, state, "%s", why);
+  else if (!ok)
     ext_error(c, st.desc.sqlstate, "%s", st.desc.error);
   else if (st.desc.next != 0)
     ext_error(c, "42601",
@@ -718,6 +814,12 @@ static void on_bind(client_t *c, const rpg_msg_t *m) {
     return;
   }
   const prepared_t *st = &c->stmts[si];
+  char why[128];
+  const char *state = c->tx == 'E' ? tx_refuses(c, &st->desc, why, sizeof why) : NULL;
+  if (state != NULL) {
+    ext_error(c, state, "%s", why);
+    return;
+  }
   if (b.nparams != st->nparams) {
     ext_error(c, "08P01",
               "bind message supplies %d parameters, but the prepared statement "
@@ -818,12 +920,29 @@ static bool portal_run(client_t *c, portal_t *p) {
     c->skip = !p->ran;
     return p->ran;
   }
+  char why[128];
+  const char *state = tx_refuses(c, &p->stmt, why, sizeof why);
+  if (state == NULL && (p->stmt.kind == RPG_BEGIN || tx_ends(&p->stmt))) {
+    /* the tag is the portal's to answer with: COMMIT of a transaction that
+     * failed is answered ROLLBACK */
+    char tag[sizeof p->stmt.tag];
+    state = tx_run(c, &p->stmt, tag, sizeof tag, why, sizeof why);
+    memcpy(p->stmt.tag, tag, sizeof tag);
+    p->ran = state == NULL;
+  }
+  if (state != NULL) {
+    ext_error(c, state, "%s", why);
+    return false;
+  }
+  if (p->ran)
+    return true;
   ray_t *res = evaluate(c, &p->stmt);
   if (RAY_IS_ERR(res)) {
     put_ray_error(c, res);
     c->skip = true;
     return false;
   }
+  c->tx_wrote = c->tx_wrote || (c->tx == 'T' && writes(&p->stmt));
   if (p->stmt.kind == RPG_ROWS && !check_table(c, &p->stmt, res)) {
     ray_release(res);
     c->skip = true;
@@ -977,12 +1096,16 @@ static void on_close(client_t *c, const rpg_msg_t *m) {
   rpg_put_close_complete(&c->out);
 }
 
-/* Portals live as long as a transaction, and each Sync ends one. */
+/* Each Sync ends the portals, in a transaction as outside one: a portal
+ * is not kept from one Sync to the next. An error since the last Sync
+ * fails the transaction it was in. */
 static void on_sync(client_t *c) {
+  if (c->skip && c->tx == 'T')
+    c->tx = 'E';
   c->skip = false;
   drop_portals(c);
   if (!c->closing)
-    rpg_put_ready(&c->out, 'I');
+    rpg_put_ready(&c->out, c->tx);
 }
 
 static void on_msg(client_t *c, const rpg_msg_t *m) {

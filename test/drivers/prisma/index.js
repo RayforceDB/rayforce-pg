@@ -23,7 +23,8 @@ for (let i = 1; i <= 5; i++) {
   const made = await prisma.order.create({ data: order(i) });
   assert.deepEqual(made, order(i));
 }
-await refused(prisma.order.createMany({ data: [order(6), order(7)] }));
+assert.deepEqual(await prisma.order.createMany({ data: [order(6), order(7)] }), { count: 2 });
+assert.deepEqual(await prisma.order.deleteMany({ where: { id: { gt: 5n } } }), { count: 2 });
 
 assert.deepEqual(await prisma.order.findUnique({ where: { id: 3n } }), order(3));
 assert.equal(await prisma.order.findUnique({ where: { id: 9n } }), null);
@@ -64,10 +65,11 @@ assert.deepEqual(await prisma.order.deleteMany({ where: { id: { gt: 3n } } }), {
 assert.equal(await prisma.order.count(), 3);
 assert.deepEqual(await prisma.$transaction([prisma.order.count()]), [3]);
 
-// What Prisma does in a transaction of its own is refused.
-await refused(prisma.order.updateMany({ where: { sym: "S1" }, data: { px: 0.5 } }));
-await refused(prisma.$transaction([prisma.order.count(), prisma.order.count({ where: { ok: true } })]));
-await refused(prisma.$transaction(async (tx) => tx.order.count()));
+// What Prisma does in a transaction of its own.
+assert.deepEqual(await prisma.order.updateMany({ where: { sym: "S1" }, data: { px: 0.5 } }), { count: 1 });
+assert.deepEqual(
+  await prisma.$transaction([prisma.order.count(), prisma.order.count({ where: { ok: true } })]), [3, 1]);
+assert.equal(await prisma.$transaction(async (tx) => tx.order.count()), 3);
 
 await prisma.$executeRawUnsafe("drop table orders");
 await prisma.$disconnect();

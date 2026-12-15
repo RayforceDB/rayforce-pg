@@ -17,7 +17,7 @@ CREATE TABLE n (k int, v int, s text);
 INSERT INTO n VALUES (1, 10, 'a'), (2, NULL, NULL), (3, -5, 'b'), (4, NULL, '');
 ```
 
-What is refused outright, a transaction or a window function, is not a
+What is refused outright, a savepoint or a window function, is not a
 different answer but none; [SQL](sql.md#what-is-refused) has those.
 
 ## NULL is a value like another
@@ -468,16 +468,49 @@ The column of a result is named as the table has it, `Id` here, where
 PostgreSQL names it as the query wrote it. An alias is the name to count
 on.
 
-## There are no transactions
+## A transaction cannot be undone
+
+rayforce has no transactions: every statement takes effect when it is
+run, and nothing undoes it. `BEGIN`, `COMMIT` and `ROLLBACK` are answered
+all the same, so that a client which opens a transaction by itself works.
+The service keeps what PostgreSQL would tell the client of its
+transaction: whether it is in one, and whether that one has failed.
+
+Reading is as in PostgreSQL at its default level, `READ COMMITTED`: each
+statement sees what is there when it runs. Writing is where it differs.
+What a transaction writes is there at once, for every client, before
+`COMMIT`; and a `ROLLBACK` after a write cannot do what it says, so it is
+an error. The transaction is ended, and what was written stays.
 
 ```sql
 BEGIN;
--- PostgreSQL:   BEGIN
--- rayforce-pg:  ERROR 0A000: a transaction is not supported
+INSERT INTO n VALUES (5, 50, 'e');
+ROLLBACK;
+-- PostgreSQL:   ROLLBACK
+-- rayforce-pg:  ERROR 0A000: the transaction is ended, but what it changed
+--               is not undone: a statement takes effect when it is run
+SELECT count(*) FROM n WHERE k = 5;
+-- PostgreSQL:   0
+-- rayforce-pg:  1
 ```
 
-Every statement takes effect when it is run. Of several statements sent
-at once, those before a failing one stay done.
+A `ROLLBACK` with nothing written before it is answered `ROLLBACK`. So
+is the end of a transaction that failed before it wrote: after an error
+every statement is refused with `25P02` until `COMMIT` or `ROLLBACK`, as
+in PostgreSQL, and that `COMMIT` is answered `ROLLBACK`.
+
+A write that fails is taken to have written nothing. A statement is as
+whole as rayforce makes it, inside a transaction as outside one.
+
+`BEGIN READ ONLY` refuses a write with `25006`, as PostgreSQL does. An
+isolation level above `READ COMMITTED` is refused in `BEGIN` and in
+`SET` (`0A000`), where PostgreSQL takes it: there is no snapshot to
+keep. There are no savepoints, and a
+second `BEGIN` or a `COMMIT` outside a transaction is answered without
+PostgreSQL's warning.
+
+Of several statements sent at once, outside a transaction, those before
+a failing one stay done.
 
 ## Other things that are not PostgreSQL's
 
