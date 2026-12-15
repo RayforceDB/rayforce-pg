@@ -229,7 +229,7 @@ so that drivers and tools which open a transaction on their own work.
 - `SHOW`, `current_setting()`, `DEALLOCATE`.
 - `SET` and `RESET` are accepted when they change nothing: for
   `application_name`, for a setting that already has that value, and for
-  any isolation level.
+  the isolation levels `READ COMMITTED` and `READ UNCOMMITTED`.
 - `version()`, `current_database()`, `current_schema()`, `CURRENT_CATALOG`
   and `CURRENT_SCHEMA`. The database is `rayforce` and the schema is
   `public`.
@@ -320,7 +320,7 @@ SQLSTATE `0A000` and a message that names the unsupported part.
 - Nothing is undone: `ROLLBACK` after a write is an error, and the write
   stays. Code that relies on rollback to take back changes is not served.
 - No `SAVEPOINT`, so no transaction inside a transaction.
-- No `REPEATABLE READ` or `SERIALIZABLE` in `BEGIN`.
+- No `REPEATABLE READ` or `SERIALIZABLE`, in `BEGIN` or in `SET`.
 - No `COMMIT AND CHAIN` and no `PREPARE TRANSACTION`.
 - Portals (cursors) do not survive from one Sync to the next, even inside
   a transaction.
