@@ -275,6 +275,23 @@ same(state(tx, query(b"BEGIN"))[1], "T")
 kinds, at, bodies = state(tx, query(b"SELEC 1"))
 same((kinds, at, code(bodies[0])), ("EZ", "E", "42601"))
 same(state(tx, query(b"ROLLBACK"))[:2], ("CZ", "I"))
+# An isolation level is refused in SET TRANSACTION as it is in BEGIN, and the
+# refusal fails the transaction; each statement is a Query of its own.
+same(state(tx, query(b"BEGIN"))[1], "T")
+kinds, at, bodies = state(tx, query(b"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
+same((kinds, at, code(bodies[0])), ("EZ", "E", "0A000"))
+assert b"the isolation level SERIALIZABLE is not supported" in bodies[0], bodies[0]
+kinds, at, bodies = state(tx, query(b"SELECT 1"))
+same((kinds, at, code(bodies[0])), ("EZ", "E", "25P02"))
+kinds, at, bodies = state(tx, query(b"ROLLBACK"))
+same((kinds, at, bodies[0]), ("CZ", "I", b"ROLLBACK\0"))
+same(state(tx, query(b"SELECT 1"))[:2], ("TDCZ", "I"))
+# READ COMMITTED, which a client has, is taken and the transaction goes on.
+same(state(tx, query(b"BEGIN"))[1], "T")
+kinds, at, bodies = state(tx, query(b"SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+same((kinds, at, bodies[0]), ("CZ", "T", b"SET\0"))
+same(state(tx, query(b"SELECT 1"))[:2], ("TDCZ", "T"))
+same(state(tx, query(b"ROLLBACK"))[:2], ("CZ", "I"))
 
 # What is written is there at once. A ROLLBACK after a write is an error,
 # and ends the transaction; so is the COMMIT of one that failed after it.
